@@ -567,10 +567,14 @@ pub async fn desktop_install_update(
 
     state.quitting.store(true, Ordering::SeqCst);
     let backend_arc = Arc::clone(&state.backend);
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        backend_arc.shutdown_owned_or_app_root_backend();
-    })
-    .await;
+    let stopped = tauri::async_runtime::spawn_blocking(move || backend_arc.shutdown_for_update())
+        .await
+        .map_err(|error| format!("Backend shutdown task failed: {error}"))?;
+    if let Err(error) = stopped {
+        state.quitting.store(false, Ordering::SeqCst);
+        state.update_in_flight.store(false, Ordering::SeqCst);
+        return Err(error);
+    }
     let _ = app.emit("axiom://update-installing", ());
     app.exit(0);
     Ok(())

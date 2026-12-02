@@ -70,6 +70,36 @@ test('SSE /api/events streams connected, detects vault edits, and closes cleanly
   res.destroy();
 });
 
+test('POST /api/shutdown requires the loopback editor session and emits a server event', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-shutdown-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const config = {
+    vault: path.join(root, 'vault'),
+    backupDir: path.join(root, 'backups'),
+    indexPath: path.join(root, '.state', 'index.json'),
+    projects: [],
+    port: 0,
+  };
+  await fs.mkdir(config.vault, { recursive: true });
+  const server = createServer(config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  config.port = server.address().port;
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }));
+  const base = `http://127.0.0.1:${config.port}`;
+  const denied = await fetch(`${base}/api/shutdown`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(denied.status, 403);
+  const session = await (await fetch(`${base}/api/editor-session`)).json();
+  const emitted = new Promise(resolve => server.once('axiom-shutdown', resolve));
+  const accepted = await fetch(`${base}/api/shutdown`, {
+    method: 'POST',
+    headers: { Origin: base, 'Content-Type': 'application/json', 'X-Shared-Brain-CSRF': session.token },
+    body: '{}',
+  });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { shuttingDown: true });
+  await emitted;
+});
+
 test('GET /api/graph?project=__all returns full-vault nodes with workspaceId', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-fullgraph-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

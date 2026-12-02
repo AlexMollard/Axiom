@@ -5,6 +5,18 @@
 Only the latest release gets security fixes. The desktop app updates itself, so
 staying current is usually automatic.
 
+## Release integrity
+
+Starting with the 1.3.19 release path, official Windows installers must be
+Authenticode-signed and published only through the native Velopack packer.
+Earlier development releases may be unsigned and should not be treated as
+examples of the release policy. A new release must include the valid publisher
+signature; an unsigned or repackaged executable is not an official Axiom build.
+Compare the release asset's SHA-256 with the published `releases.win.json` feed.
+Do not bypass Defender by disabling protection or adding broad exclusions.
+Submit suspected false positives to Microsoft as a software-developer sample
+with the exact detection name and the versioned release hash.
+
 ## Reporting a vulnerability
 
 Please report vulnerabilities privately through GitHub's

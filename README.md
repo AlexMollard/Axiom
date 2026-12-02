@@ -73,7 +73,7 @@ The backend powers the desktop app, the `axiom-memory` CLI and the MCP server. I
 | Interface | React 19 and Vite, CodeMirror 6, d3-force graphs, lucide icons |
 | Backend | Node.js 22 on loopback with built-in SQLite for search, usage and embeddings |
 | Agents | Claude Code and GitHub Copilot CLI hooks, an omp extension and an MCP server built on `@modelcontextprotocol/sdk` |
-| Packaging | [Velopack](https://velopack.io) installer, delta updates and GitHub Releases, wrapped in a themed Setup launcher |
+| Packaging | Authenticode-signed [Velopack](https://velopack.io) installer, delta updates and GitHub Releases |
 
 ## Documentation
 

@@ -16,11 +16,10 @@ test('desktop package includes the integration installer and its local dependenc
     assert.match(script, new RegExp(`['"]${name.replaceAll('.', '\\.')}['"]`), `${name} is not staged`);
     await fs.access(new URL(`../scripts/${name}`, import.meta.url));
   }
-  assert.match(script, /Axiom\.CallbackShim/, 'the setup wrapper must carry a fixed update callback');
-  const setup = await fs.readFile(new URL('../scripts/AxiomSetup.cs', import.meta.url), 'utf8');
-  assert.match(setup, /PrepareLegacyUpdateCallback/);
-  assert.match(setup, /ProcessPathEquals\(process, App\)/);
-  assert.match(setup, /--veloapp-obsolete/);
+  assert.doesNotMatch(script, /Axiom\.CallbackShim|AxiomSetup\.cs|csc\.exe/);
+  assert.match(script, /--signParams/);
+  assert.match(script, /--azureTrustedSignFile/);
+  assert.match(script, /Refusing to publish an unsigned release/);
   const usageCss = await fs.readFile(new URL('../client/src/UsageViews.css', import.meta.url), 'utf8');
   assert.doesNotMatch(usageCss, /\\.sidebar \\.utility-nav/, 'Usage page styles must not reflow global sidebar navigation');
 });

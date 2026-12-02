@@ -5,7 +5,6 @@ mod tray;
 mod updater;
 mod win_native;
 
-pub use backend::stop_current_dir_node_backend;
 pub use win_native::{register_protocol_handler, unregister_protocol_handler};
 
 use std::collections::{HashMap, HashSet};

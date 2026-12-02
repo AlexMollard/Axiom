@@ -200,12 +200,18 @@ export function createServer(config, configId = null) {
       const optimizerSettingsPut = req.method === 'PUT' && url.pathname === '/api/optimizer/settings';
       const optimizerRun = req.method === 'POST' && url.pathname === '/api/optimizer/run';
       const optimizerCancel = req.method === 'POST' && url.pathname === '/api/optimizer/cancel';
-      if (!read && !save && !preview && !review && !reviewBatch && !management && !recovery && !historyRestore && !capturePreview && !semanticReindex && !semanticCleanup && !optimizerSettingsPut && !optimizerRun && !optimizerCancel) { res.setHeader('Allow', 'GET, HEAD, PUT, POST, DELETE'); return json(405, { error: 'Method not allowed' }); }
-      if (save || preview || review || reviewBatch || management || recovery || historyRestore || capturePreview || semanticReindex || semanticCleanup || optimizerSettingsPut || optimizerRun || optimizerCancel) {
+      const shutdown = req.method === 'POST' && url.pathname === '/api/shutdown';
+      if (!read && !save && !preview && !review && !reviewBatch && !management && !recovery && !historyRestore && !capturePreview && !semanticReindex && !semanticCleanup && !optimizerSettingsPut && !optimizerRun && !optimizerCancel && !shutdown) { res.setHeader('Allow', 'GET, HEAD, PUT, POST, DELETE'); return json(405, { error: 'Method not allowed' }); }
+      if (save || preview || review || reviewBatch || management || recovery || historyRestore || capturePreview || semanticReindex || semanticCleanup || optimizerSettingsPut || optimizerRun || optimizerCancel || shutdown) {
         if (req.headers.origin !== `http://${host.toLowerCase()}` || req.headers['sec-fetch-site'] === 'cross-site') return json(403, { error: 'Editor requests must originate from this site.' });
         const token = req.headers['x-shared-brain-csrf'];
         if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || !timingSafeEqual(Buffer.from(token, 'hex'), csrf)) return json(403, { error: 'Editor session is missing or expired. Reload the editor session; your draft has not been saved.' });
         const body = await readJson(req);
+        if (shutdown) {
+          json(200, { shuttingDown: true });
+          setImmediate(() => server.emit('axiom-shutdown'));
+          return;
+        }
         if (optimizerSettingsPut) {
           await maybeReloadConfig(config);
           const updated = await configureOptimizer(config, body, body.expectedRevision);
@@ -441,6 +447,12 @@ if (isEntrypoint) {
   writeFileSync(path.join(state, 'server.pid'), `${process.pid}\r\n`);
   const config = await loadConfig(configPath);
   const server = createServer(config, identity.slice(0, 16).toUpperCase());
+  let shutdownHandler = null;
+  let shutdownRequested = false;
+  server.once('axiom-shutdown', () => {
+    shutdownRequested = true;
+    shutdownHandler?.('API');
+  });
   // The HTTP socket also rejects a conflicting listener on the configured port.
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -472,5 +484,7 @@ if (isEntrypoint) {
   };
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
+  shutdownHandler = shutdown;
+  if (shutdownRequested) shutdown('API');
   console.log(`Axiom: http://127.0.0.1:${config.port}`);
 }

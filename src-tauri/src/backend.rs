@@ -46,6 +46,12 @@ struct HealthResponse {
     uptime_seconds: Option<f64>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorSession {
+    token: String,
+}
+
 pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
@@ -175,54 +181,6 @@ fn find_node_binary() -> String {
         }
     }
     "node".to_string()
-}
-
-pub fn stop_node_backend_for_root(app_root: &Path) {
-    #[cfg(windows)]
-    {
-        let server_mjs = app_root.join("src").join("server.mjs");
-        if !server_mjs.is_file() {
-            return;
-        }
-        let target = server_mjs.to_string_lossy().replace('/', "\\");
-        let ps_script = "$target = $env:AXIOM_STOP_SERVER; if (-not $target) { exit 2 }; $procs = Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/', '\\').IndexOf($target, [StringComparison]::OrdinalIgnoreCase) -ge 0 }; foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; $pr = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($pr) { $null = $pr.WaitForExit(5000) } }";
-        let run_shell = |exe: &str| {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            Command::new(exe)
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    ps_script,
-                ])
-                .env("AXIOM_STOP_SERVER", &target)
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-        };
-        if let Err(err) = run_shell("pwsh") {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                let _ = run_shell("powershell");
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = app_root;
-    }
-}
-
-pub fn stop_current_dir_node_backend() {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            stop_node_backend_for_root(dir);
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -721,11 +679,47 @@ impl BackendManager {
         }
     }
 
-    pub fn shutdown_owned_or_app_root_backend(&self) {
-        self.shutdown_if_spawned();
-        if let Some(app_root) = find_app_root() {
-            stop_node_backend_for_root(&app_root);
+    pub fn shutdown_for_update(&self) -> Result<(), String> {
+        let owned = self.state.lock().ok().and_then(|mut state| state.child.take());
+        if let Some(mut child) = owned {
+            child.kill().map_err(|error| format!("Could not stop the owned backend process: {error}"))?;
+            let _ = child.wait();
+            return Ok(());
         }
+
+        let base = self.base_url();
+        let response = self.backup_client
+            .get(format!("{base}/api/editor-session"))
+            .header("Origin", &base)
+            .send()
+            .map_err(|error| format!("Backend shutdown session unavailable: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("Backend shutdown session failed ({}).", response.status()));
+        }
+        let session = response.json::<EditorSession>()
+            .map_err(|error| format!("Invalid backend shutdown session: {error}"))?;
+        let response = self.backup_client
+            .post(format!("{base}/api/shutdown"))
+            .header("Origin", &base)
+            .header("X-Shared-Brain-CSRF", session.token)
+            .header("Content-Type", "application/json")
+            .body("{}")
+            .send()
+            .map_err(|error| format!("Backend shutdown request failed: {error}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().unwrap_or_default();
+            return Err(format!("Backend shutdown failed ({status}): {body}"));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if !matches!(self.probe_health(), Ok(Some(ref health)) if health.ok) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err("Backend did not stop within 10 seconds.".to_string())
     }
 
     fn status_snapshot(&self, health: Option<HealthResponse>) -> BackendStatus {
@@ -779,20 +773,6 @@ mod tests {
         h.update(b"c:\\private\\axiom\\config.json");
         let expected = hex::encode(h.finalize())[..16].to_ascii_uppercase();
         assert_eq!(id, expected);
-    }
-
-    #[test]
-    fn backend_stop_target_is_not_passed_as_a_script_argument() {
-        let source = include_str!("backend.rs");
-        let marker = "let ps_script =";
-        let start = source.find(marker).expect("stop script marker");
-        let end = source[start..]
-            .find("if let Err(err)")
-            .expect("shell invocation");
-        let section = &source[start..start + end];
-        assert!(section.contains("AXIOM_STOP_SERVER"));
-        assert!(section.contains(".env(\"AXIOM_STOP_SERVER\", &target)"));
-        assert!(!section.contains("&target])"));
     }
 
     #[test]
