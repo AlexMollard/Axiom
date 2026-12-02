@@ -89,6 +89,29 @@ test('Claude prompt references reach a session once, return after compaction, an
   assert.match(context(hook({hook_event_name: 'SessionStart', source: 'startup'})), /Follow the rules/);
 });
 
+test('Claude PreToolUse denies owner-note writes through file tools and shell commands and allows everything else', async t => {
+  const f = await fixture(t);
+  const owner = path.join(f.vault, 'Owner', 'Policies.md'), agent = path.join(f.vault, 'Agents', 'Memory', 'Note.md');
+  const guard = (tool_name, tool_input) => {
+    const result = run(f, 'integrations/claude-hook.mjs', [], JSON.stringify({hook_event_name: 'PreToolUse', cwd: f.root, session_id: 'sess-1', tool_name, tool_input}));
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : null;
+  };
+  const reason = 'Axiom owner notes and attachments are read-only. Propose corrections instead.';
+  const denied = (tool, input) => assert.deepEqual(guard(tool, input), {hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason}, `${tool} ${JSON.stringify(input)}`);
+  const allowed = (tool, input) => assert.equal(guard(tool, input), null, `${tool} ${JSON.stringify(input)}`);
+  denied('Write', {file_path: owner, content: 'x'});
+  denied('Edit', {file_path: owner, old_string: 'Rules', new_string: 'Changed'});
+  denied('NotebookEdit', {notebook_path: owner});
+  denied('Bash', {command: `echo changed > "${forward(owner)}"`});
+  denied('PowerShell', {command: `Set-Content -Path '${owner}' -Value changed`});
+  allowed('Write', {file_path: agent, content: 'x'});
+  allowed('Write', {file_path: path.join(f.root, 'elsewhere.txt'), content: 'x'});
+  allowed('Bash', {command: `cat "${forward(owner)}"`});
+  allowed('PowerShell', {command: `Set-Content -Path '${agent}' -Value ok`});
+  allowed('Read', {file_path: owner});
+});
+
 test('standalone installer preserves settings, replaces only the requested old hooks, and is idempotent', async t => {
   const f = await fixture(t);
   const settings = path.join(f.home, '.claude', 'settings.json');

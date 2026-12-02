@@ -1,33 +1,6 @@
-import * as fs from 'node:fs/promises';
-import path from 'node:path';
 import { loadConfig, policies, isProtectedPath } from '../src/memory.mjs';
 import { observeHarness } from '../src/harness-status.mjs';
-
-// Per-session record of injected references, so a note reaches one conversation once.
-// Fails open: any state error means "nothing seen yet", never a blocked prompt.
-const SEEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const seenFile = (config, session) => path.join(path.dirname(config.indexPath), `prompt-refs-${session}.json`);
-async function loadSeen(config, session) {
-  try { const keys = JSON.parse(await fs.readFile(seenFile(config, session), 'utf8')); return new Set(Array.isArray(keys) ? keys.filter(key => typeof key === 'string') : []); }
-  catch { return new Set(); }
-}
-async function saveSeen(config, session, seen) {
-  const file = seenFile(config, session), temporary = `${file}.${process.pid}.tmp`;
-  try { await fs.mkdir(path.dirname(file), {recursive: true}); await fs.writeFile(temporary, JSON.stringify([...seen])); await fs.rename(temporary, file); }
-  catch { await fs.rm(temporary, {force: true}).catch(() => {}); }
-}
-async function resetSeen(config, session) {
-  const dir = path.dirname(config.indexPath);
-  await fs.rm(seenFile(config, session), {force: true}).catch(() => {});
-  try {
-    for (const name of await fs.readdir(dir)) {
-      if (!/^prompt-refs-.+\.json$/.test(name)) continue;
-      const file = path.join(dir, name);
-      const stat = await fs.stat(file).catch(() => null);
-      if (stat && Date.now() - stat.mtimeMs > SEEN_TTL_MS) await fs.rm(file, {force: true}).catch(() => {});
-    }
-  } catch {}
-}
+import { loadSeen, resetSeen, saveSeen, sessionId, shellCandidates, shellMutates } from '../src/hook-support.mjs';
 
 const input = await new Promise((resolve, reject) => {
   let data = '';
@@ -45,7 +18,7 @@ try {
   if (event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'SubagentStart') {
     // SessionStart (incl. compact) carries the owner block, SubagentStart only pointers to it; prompts add only unseen matching references.
     const prompt = event === 'UserPromptSubmit';
-    const session = typeof input.session_id === 'string' && /^[\w-]{1,128}$/.test(input.session_id) ? input.session_id : '';
+    const session = sessionId(input.session_id);
     // A fresh, cleared or compacted context no longer holds earlier references; a resumed one does.
     if (session && event === 'SessionStart' && input.source !== 'resume') await resetSeen(config, session);
     const seen = session && prompt ? await loadSeen(config, session) : null;
@@ -61,12 +34,8 @@ try {
       const candidate = args.file_path || args.notebook_path || args.path;
       blocked = typeof candidate === 'string' && await isProtectedPath(config, candidate, cwd);
     } else if (['Bash', 'PowerShell'].includes(name) && typeof args.command === 'string') {
-      const command = args.command;
-      const mutation = /(?:^|[;&|\s])(rm|mv|cp|touch|tee|truncate|del|erase|move|copy|ren|rmdir|mkdir|remove-item|move-item|copy-item|set-content|add-content|out-file|new-item|clear-content)\b|(?:^|[^<])>{1,2}/i.test(command);
-      if (mutation) {
-        const tokens = command.match(/"[^"]*"|'[^']*'|[^\s;&|<>]+/g) || [];
-        for (const token of tokens) {
-          const candidate = token.replace(/^['"]|['"]$/g, '');
+      if (shellMutates(args.command)) {
+        for (const candidate of shellCandidates(args.command)) {
           if (await isProtectedPath(config, candidate, cwd)) { blocked = true; break; }
         }
       }
