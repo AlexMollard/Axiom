@@ -37,7 +37,7 @@ Create the vault and its `Owner` directory. A human must write both `Owner/Polic
 
 ## Optional agent integrations
 
-If you only use the desktop app, skip the installer. To install the native Claude Code hooks and omp extension wrapper, after creating the two owner files run:
+If you only use the desktop app, skip the installer. To install the native Claude Code hooks, GitHub Copilot CLI files and omp extension wrapper, after creating the two owner files run:
 
 ```powershell
 node scripts/install.mjs
@@ -49,7 +49,23 @@ The installer preserves unrelated settings and saves rollback copies and an inst
 node scripts/install.mjs --previous-root "C:/absolute/old/app"
 ```
 
-Restart Claude Code and omp in fresh sessions so the integrations load. See [agent memory](agent-memory.md#integrations-and-the-cli) for supported harnesses, existing memory-store settings, ownership and usage workflows.
+Restart Claude Code, GitHub Copilot CLI and omp in fresh sessions so the integrations load. See [agent memory](agent-memory.md#integrations-and-the-cli) for supported harnesses, existing memory-store settings, ownership and usage workflows.
+
+### GitHub Copilot CLI
+
+The installer configures the GitHub Copilot CLI in `~/.copilot`, or in the directory named by `COPILOT_HOME` when that is set. It writes or updates three files and leaves the rest of that directory alone, including `config.json`, `settings.json`, other hook files and other MCP servers:
+
+| File | Purpose |
+| --- | --- |
+| `hooks/axiom.json` | Delivers Axiom context at `sessionStart`, `userPromptSubmitted` and `subagentStart`, and guards writes at `preToolUse`. |
+| `mcp-config.json` | Adds the `axiom` MCP server. An existing `axiom` entry is replaced and every other entry is kept. |
+| `instructions/axiom.instructions.md` | Global instructions that point Copilot at the Axiom tools and the [integration contract](../integrations/instructions.md). |
+
+Before it writes any file, the installer validates these targets, refuses to replace an `axiom.json` or `axiom.instructions.md` that Axiom did not write, and runs the real hook as a self-test. If any check fails, the installer stops before it writes anything. It also warns when the Copilot home's `settings.json` sets `disableAllHooks`, which stops every hook from running. After moving the application, run the installer again from the new checkout so the Copilot files point at it.
+
+Start a new Copilot session after installing. The **Harnesses** page then shows whether the Copilot files are configured for this checkout and which Axiom hook Copilot last ran. `node integrations/launch.mjs copilot [args]` starts a native `copilot.exe` from `PATH` after checking that the private configuration and owner policies load. Copilot's own memory feature (`copilot memories`) is separate and unchanged.
+
+This was tested with Copilot CLI 1.0.115-7 on Windows. The Copilot cloud agent runs remotely and cannot reach a local vault, so it is not supported. VS Code Copilot Chat has not been tested; configure it as one of the [other MCP clients](#other-mcp-clients) if you want to try it. See [agent memory](agent-memory.md#github-copilot-cli) for what the hooks do and [operations](operations.md#github-copilot-integration) for failure behaviour and removal.
 
 ### Other MCP clients
 
@@ -72,7 +88,7 @@ The official-SDK stdio server exposes policy, search, read, guarded agent writes
 
 Use your actual checkout, private configuration and project directory. Keep the host session's project and MCP `--cwd` aligned. Without `--cwd`, the server uses its launch working directory; some hosts do not launch it in the project root. `AXIOM_CONFIG` is also supported (as is the older `SHARED_BRAIN_CONFIG`). After linking the package, `axiom-memory-mcp` is the equivalent executable.
 
-Each stdio client starts a process; Axiom does not add a permanently running MCP daemon. Enable only the integrations you use. The native installer does not register MCP servers or edit other clients' settings. MCP makes tools available, not mandatory; retain native policy hooks where configured and validate a fresh session before disabling another memory system.
+Each stdio client starts a process; Axiom does not add a permanently running MCP daemon. Enable only the integrations you use. The native installer does not register MCP servers or edit other clients' settings, apart from the GitHub Copilot CLI entry described above. MCP makes tools available, not mandatory; retain native policy hooks where configured and validate a fresh session before disabling another memory system.
 
 ## Optional local semantic retrieval
 

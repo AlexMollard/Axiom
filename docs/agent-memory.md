@@ -14,7 +14,7 @@ The vault consists of ordinary Markdown files, so a human can also work with not
 
 ## Integrations and the CLI
 
-Axiom provides native Claude Code hooks and an omp extension. The installer preserves unrelated settings and leaves harness-native memory preferences unchanged. If Axiom should be the only memory store, disable competing memory only after validating a fresh integrated session. Axiom does not change another memory system's settings for you, so make that cutover yourself, or with your own tooling, only after Axiom installation succeeds. Other harnesses require explicit wiring to the CLI or integration contract. Neither instructions nor native hooks guarantee enforcement by every model or tool, and direct shell access can bypass them. See [security and operations](operations.md).
+Axiom provides native Claude Code hooks, GitHub Copilot CLI hooks and an omp extension. The installer preserves unrelated settings and leaves harness-native memory preferences unchanged. If Axiom should be the only memory store, disable competing memory only after validating a fresh integrated session. Axiom does not change another memory system's settings for you, so make that cutover yourself, or with your own tooling, only after Axiom installation succeeds. Other harnesses require explicit wiring to the CLI or integration contract. Neither instructions nor native hooks guarantee enforcement by every model or tool, and direct shell access can bypass them. See [security and operations](operations.md).
 
 The [integration contract](../integrations/instructions.md) is the detailed reference for agent behavior, source attribution, scoping and conflict handling. Search relevant memory before creating a note, cite source paths, and save durable findings under `Agents/`, not transient task details. Project findings belong under `Agents/Memory/Projects/<project-id>/`; global findings belong under `Agents/Memory/General/`. Search uses global memory and the project selected by the longest matching configured root.
 
@@ -59,6 +59,12 @@ The omp equivalents are `shared_memory_capture` and `shared_memory_knowledge`. M
 
 In the desktop app, **Inspect knowledge** follows explicit `supersedes` and `conflicts_with` references and shows possible overlaps. Dates are file last-updated times, not proof of when a fact became true. Unresolved references and directed cycles remain warnings. No replacement, merge or human approval is applied automatically.
 
+### GitHub Copilot CLI
+
+The Copilot hooks deliver the same context as the Claude Code hooks. A new session receives the owner policies for the working directory's project, and each prompt can add up to two matching excerpts from that project's notes, once per session. Sub-agents receive pointers to the owner notes instead of their text. The context is capped at 8 KiB; owner policies that do not fit are an error, not truncated. Each delivery is recorded as a `copilot` usage receipt. [Getting started](getting-started.md#github-copilot-cli) covers installation.
+
+The `preToolUse` guard inspects shell commands and the file-edit tools (`create`, `edit`, `apply_patch` and `str_replace_editor`), and denies a call that would write inside the vault outside `Agents/`. It reads tool arguments only, so it cannot see what a script or another process writes; it is a rule, not isolation. Agents save memory through the registered `axiom` MCP server, whose tools Copilot names `axiom-search`, `axiom-read`, `axiom-write` and so on.
+
 ## Search, drafts and note history
 
 Search uses local SQLite FTS5/BM25, with weighted title, path and content matches. It supports short terms such as `UI` and distinguishes `C++` from `C#`. When configured, local Qwen embeddings add semantic candidates, fused with lexical ranking; results carry a heading, source offset/line, passage, revision and honest match reason. Opening a result focuses its section. The app presents lexical results immediately and then hybrid results, with URL-backed mode and filters.
@@ -77,7 +83,7 @@ The editor debounces local draft storage and flushes on navigation or page exit 
 
 ## Usage is delivery, not understanding
 
-Usage records supported deliveries by note path: CLI, MCP, omp and Claude reads, excerpts and context. A receipt says what was delivered, not whether an agent understood or used it, nor that a model is currently connected. CLI and MCP caller identities are not independently verified. It does not cover arbitrary direct file reads or every possible integration path. Missing or quiet history is not evidence that a note is safe to delete, and Axiom does not automatically delete notes.
+Usage records supported deliveries by note path: CLI, MCP, omp, Claude and Copilot reads, excerpts and context. A receipt says what was delivered, not whether an agent understood or used it, nor that a model is currently connected. CLI and MCP caller identities are not independently verified. It does not cover arbitrary direct file reads or every possible integration path. Missing or quiet history is not evidence that a note is safe to delete, and Axiom does not automatically delete notes.
 
 ## Clean up notes
 

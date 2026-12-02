@@ -24,7 +24,13 @@ A completed one-shot launch task normally shows **Ready** even while Node is hea
 
 Use the same selected configuration when managing its tasks. `-Unregister` removes the verified automatic-start and health tasks but does not terminate an already-running backend. Registration removes the default installation's matching old `Axiom` Run-key entry only after both tasks are verified. When migrating from an older launcher, stop the verified old process before starting the managed runtime. Never run an archived installation against a separate copy of current usage state.
 
-The integration installer saves an installation report and rollback copies under the configured backup directory's `installation` folder. Use those copies to restore the previous Claude settings and omp wrapper if rolling back, taking care not to overwrite unrelated changes made since installation. When moving the application, use the installer's `--previous-root` option as described in [getting started](getting-started.md#optional-agent-integrations).
+The integration installer saves an installation report and rollback copies under the configured backup directory's `installation` folder. Use those copies to restore the previous Claude settings, Copilot files and omp wrapper if rolling back, taking care not to overwrite unrelated changes made since installation. When moving the application, use the installer's `--previous-root` option as described in [getting started](getting-started.md#optional-agent-integrations).
+
+### GitHub Copilot integration
+
+The Copilot context hooks fail soft. If one cannot run, for example because the private configuration is unreadable or the owner policies exceed the context budget, the session starts without Axiom context and Copilot records the reason only in its debug log. The `preToolUse` write guard fails closed, because Copilot denies a tool call whenever a `preToolUse` hook fails. When Axiom cannot read its configuration, the guard denies the file edits and shell writes it cannot check, with a message saying why, until the installation is repaired. A removed checkout leaves the installed hook commands inert instead, so deleting the application never blocks Copilot's tools.
+
+To remove the integration by hand, delete `hooks/axiom.json` and `instructions/axiom.instructions.md` from the Copilot home (`~/.copilot` or `COPILOT_HOME`) and remove the `axiom` entry from `mcp-config.json`, or restore the previous copies from the installer's rollback folder. Copilot's `disableAllHooks` setting turns the hooks off without removing them.
 
 ## Private state and logs
 
