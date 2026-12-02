@@ -73,6 +73,11 @@ test('pins, owners, decisions and ambiguous incoming links protect mature notes'
   const result = await getNoteUsage(config, notes, at(91));
   for (const item of notes.slice(0, 5)) { const u = one(result, item.path); assert.equal(u.status, 'quiet'); assert.ok(u.protectionReasons.length); }
   assert.equal(one(result, notes[5].path).status, 'stale-candidate');
+  for (const item of notes) {
+    const single = await getNoteUsage(config, notes, {...at(91), targetPath: item.path});
+    assert.deepEqual(single.note.usage.protectionReasons, one(result, item.path).protectionReasons);
+    assert.equal(single.note.usage.status, one(result, item.path).status);
+  }
 });
 
 test('only explicit delivery records retrieval and policy references', async t => {

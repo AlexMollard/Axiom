@@ -75,18 +75,39 @@ export async function recordUsage(config, notes, kind, source, options = {}) {
     return {healthy: true, reason: null};
   } catch (error) { return failed(config, error); } finally { db?.close(); }
 }
-function protections(config, notes) {
-  const result = new Map(notes.map(note => [note.path, []]));
+function protections(config, notes, targetPath = null) {
+  const targetNote = targetPath === null ? null : notes.find(note => note.path === targetPath);
+  const scopedNotes = targetPath === null ? notes : targetNote ? [targetNote] : [];
+  const result = new Map(scopedNotes.map(note => [note.path, []]));
   const add = (note, reason) => { const list = result.get(note.path); if (!list.includes(reason)) list.push(reason); };
   const pins = new Set(Object.values(config.workspacePins || {}).flat().map(value => String(value).toLowerCase()));
-  for (const note of notes) {
+  for (const note of scopedNotes) {
     if (note.owner !== 'agent' || !note.path.startsWith('Agents/') || note.path.toLowerCase() === 'agents/workspace icons.md') add(note, 'Owner or system control');
     if (pins.has(note.path.toLowerCase())) add(note, 'Workspace pin');
     if (/decision|conflict|proposal/i.test(`${note.kind || ''} ${note.status || ''} ${note.path}`) || note.conflictsWith) add(note, 'Decision, conflict or proposal');
   }
   const norm = value => String(value).replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.md$/i, '').toLowerCase();
+  if (targetPath !== null) {
+    if (!targetNote) return result;
+    const targetKeys = new Set([norm(targetNote.path), norm(path.posix.basename(targetNote.path)), norm(targetNote.title)]);
+    for (const source of notes) {
+      if (source.path === targetNote.path) continue;
+      const links = source.links || [];
+      for (let i = 0; i < links.length + 2; i++) {
+        const link = i < links.length ? links[i] : i === links.length ? source.supersedes : source.conflictsWith;
+        if (!link) continue;
+        let decoded = link; try { decoded = decodeURIComponent(link); } catch {}
+        const target = norm(decoded), relative = norm(path.posix.normalize(path.posix.join(path.posix.dirname(source.path), decoded)));
+        if (targetKeys.has(target) || targetKeys.has(relative)) {
+          add(targetNote, 'Incoming link');
+          break;
+        }
+      }
+    }
+    return result;
+  }
   const lookup = new Map();
-  for (const note of notes) for (const key of new Set([norm(note.path), norm(path.posix.basename(note.path)), norm(note.title)])) {
+  for (const note of scopedNotes) for (const key of new Set([norm(note.path), norm(path.posix.basename(note.path)), norm(note.title)])) {
     if (!lookup.has(key)) lookup.set(key, []);
     lookup.get(key).push(note);
   }
@@ -100,8 +121,9 @@ function protections(config, notes) {
   return result;
 }
 export async function getNoteUsage(config, notes, options = {}) {
-  const now = nowOf(options), targetPath = options?.targetPath ?? null, reasons = protections(config, notes);
+  const now = nowOf(options), targetPath = options?.targetPath ?? null;
   const targetNote = targetPath !== null ? (notes.find(note => note.path === targetPath) || null) : null;
+  const reasons = protections(config, notes, targetPath);
   let db, healthy = true, reason = null, startedAt = null, rows = new Map(), counts = new Map();
   const fromDay = iso(new Date(now.getTime() - (constants.hotDays - 1) * DAY)).slice(0, 10), toDay = iso(now).slice(0, 10);
   try {
