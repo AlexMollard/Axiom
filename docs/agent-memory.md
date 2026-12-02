@@ -83,7 +83,7 @@ The editor debounces local draft storage and flushes on navigation or page exit 
 
 ## Usage is delivery, not understanding
 
-Usage records supported deliveries by note path: CLI, MCP, omp, Claude and Copilot reads, excerpts and context. A receipt says what was delivered, not whether an agent understood or used it, nor that a model is currently connected. CLI and MCP caller identities are not independently verified. It does not cover arbitrary direct file reads or every possible integration path. Missing or quiet history is not evidence that a note is safe to delete, and Axiom does not automatically delete notes.
+Usage records supported deliveries by note path: CLI, MCP, omp, Claude and Copilot reads, excerpts and context. A receipt says what was delivered, not whether an agent understood or used it, nor that a model is currently connected. MCP clients are labeled from the identity supplied during protocol initialization when Axiom recognizes the client; unknown MCP and all CLI callers remain unidentified because they cannot be independently verified. It does not cover arbitrary direct file reads or every possible integration path. Missing or quiet history is not evidence that a note is safe to delete, and Axiom does not automatically delete notes.
 
 ## Clean up notes
 

@@ -6,8 +6,9 @@ import path from 'node:path';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {createMcpServer} from '../integrations/mcp.mjs';
-import {loadConfig} from '../src/memory.mjs';
+import {createMcpServer, mcpCallerSource} from '../integrations/mcp.mjs';
+import {catalog, loadConfig} from '../src/memory.mjs';
+import {getNoteUsage} from '../src/note-usage.mjs';
 import {serializeWorkspaceIcons} from '../src/workspace-icons.mjs';
 
 async function fixture(t) {
@@ -30,7 +31,7 @@ const value = result => JSON.parse(result.content[0].text);
 test('MCP SDK tools preserve scope, revisions and ownership', async t => {
   const {config, cwd} = await fixture(t);
   const server = createMcpServer(config, {cwd});
-  const client = new Client({name: 'untrusted-client', version: '1'});
+  const client = new Client({name: 'github-copilot-cli', version: '1'});
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   await client.connect(clientTransport);
@@ -62,6 +63,17 @@ test('MCP SDK tools preserve scope, revisions and ownership', async t => {
   const betaScoped = value(await call(client, 'search', {query: 'quartz', cwd: path.join(path.dirname(cwd), 'beta')}));
   assert.ok(betaScoped.items.some(item => item.path.includes('/beta/')));
   assert.ok(betaScoped.items.every(item => !item.path.includes('/alpha/')));
+  const usage = await getNoteUsage(config, await catalog(config), {targetPath: 'Owner/Policies.md'});
+  assert.equal(usage.note.usage.lastSource, 'copilot');
+});
+
+test('MCP client metadata identifies known harnesses and preserves unknown fallback', () => {
+  assert.equal(mcpCallerSource('GitHub Copilot CLI'), 'copilot');
+  assert.equal(mcpCallerSource('github-copilot'), 'copilot');
+  assert.equal(mcpCallerSource('Claude Code'), 'claude');
+  assert.equal(mcpCallerSource('omp'), 'omp');
+  assert.equal(mcpCallerSource('unknown-client'), 'mcp');
+  assert.equal(mcpCallerSource(undefined), 'mcp');
 });
 
 test('MCP reloads config.json changes automatically on next tool call', async t => {

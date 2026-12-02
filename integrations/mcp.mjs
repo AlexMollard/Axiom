@@ -9,7 +9,6 @@ import {loadConfig, policies, readNote, search, writeNote} from '../src/memory.m
 import {searchWorkspaceIcons, WORKSPACE_ICONS_PATH} from '../src/workspace-icons.mjs';
 
 const {version} = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
-const usage = {source: 'mcp'};
 const text = value => typeof value === 'string'
   ? {content: [{type: 'text', text: value}]}
   : {content: [{type: 'text', text: JSON.stringify(value)}], ...(value && typeof value === 'object' && !Array.isArray(value) ? {structuredContent: value} : {})};
@@ -38,16 +37,17 @@ export function createMcpServer(config, {cwd = process.cwd()} = {}) {
     return effective;
   };
   const server = new McpServer({name: 'axiom-memory', version}, {maxToolInputElements: 100});
+  const mcpUsage = () => ({source: mcpCallerSource(server.server.getClientVersion()?.name)});
   const register = (name, description, inputSchema, action) => server.registerTool(name, {description, inputSchema}, async (args, extra) => {
     try { return text(await action(args, extra.signal)); }
     catch (error) { return {isError: true, content: [{type: 'text', text: error.message}]}; }
   });
-  register('policy', 'Load owner policies and scoped context for the configured working directory.', {query: z.string().optional(), cwd: z.string().optional()}, async ({query = '', cwd: argCwd}) => policies(await getConfig(), resolveCwd(argCwd), query, usage));
+  register('policy', 'Load owner policies and scoped context for the configured working directory.', {query: z.string().optional(), cwd: z.string().optional()}, async ({query = '', cwd: argCwd}) => policies(await getConfig(), resolveCwd(argCwd), query, mcpUsage()));
   register('search', 'Search scoped shared memory with lexical and optional local semantic retrieval. Cold model loading can take tens of seconds; semantic status reports degradation. Set mode=lexical to avoid inference.', {
     query: z.string(), cwd: z.string().optional(), limit: z.number().int().min(1).max(100).optional(), offset: z.number().int().min(0).optional(),
     all: z.boolean().optional(), includeInactive: z.boolean().optional(), workspace: z.string().optional(), owner: z.string().optional(), review: z.string().optional(), mode: z.enum(['lexical', 'hybrid']).optional()
-  }, async (args, signal) => search(await getConfig(), args.query, {...args, cwd: resolveCwd(args.cwd), usage, signal}));
-  register('read', 'Read a Markdown note and its current revision.', {path: z.string()}, async args => readNote(await getConfig(), args.path, usage));
+  }, async (args, signal) => search(await getConfig(), args.query, {...args, cwd: resolveCwd(args.cwd), usage: mcpUsage(), signal}));
+  register('read', 'Read a Markdown note and its current revision.', {path: z.string()}, async args => readNote(await getConfig(), args.path, mcpUsage()));
   register('write', 'Write an agent-owned Markdown note using its current revision or new. Owner and protected notes cannot be written.', {
     path: z.string(), content: z.string(), expectedRevision: z.string(), workspaceIcon: z.string().optional()
   }, async args => {
@@ -62,6 +62,14 @@ export function createMcpServer(config, {cwd = process.cwd()} = {}) {
     path: z.string()
   }, async args => (await import('../src/knowledge.mjs')).getNoteKnowledge(await getConfig(), args.path));
   return server;
+}
+
+export function mcpCallerSource(name) {
+  const value = typeof name === 'string' ? name.toLowerCase() : '';
+  if (value.includes('copilot')) return 'copilot';
+  if (value.includes('claude')) return 'claude';
+  if (value === 'omp' || value.includes('openmemory') || value.includes('oh-my-pi')) return 'omp';
+  return 'mcp';
 }
 
 export async function startMcp({configPath, cwd = process.cwd(), transport = new StdioServerTransport()} = {}) {
