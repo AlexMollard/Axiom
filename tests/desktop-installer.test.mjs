@@ -19,7 +19,7 @@ test('desktop package includes the integration installer and its local dependenc
   assert.doesNotMatch(script, /Axiom\.CallbackShim|AxiomSetup\.cs|csc\.exe/);
   assert.match(script, /--signParams/);
   assert.match(script, /--azureTrustedSignFile/);
-  assert.match(script, /Refusing to publish an unsigned release/);
+  assert.match(script, /Publishing without Authenticode signing/);
   const usageCss = await fs.readFile(new URL('../client/src/UsageViews.css', import.meta.url), 'utf8');
   assert.doesNotMatch(usageCss, /\\.sidebar \\.utility-nav/, 'Usage page styles must not reflow global sidebar navigation');
 });

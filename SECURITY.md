@@ -7,11 +7,12 @@ staying current is usually automatic.
 
 ## Release integrity
 
-Starting with the 1.3.19 release path, official Windows installers must be
-Authenticode-signed and published only through the native Velopack packer.
-Earlier development releases may be unsigned and should not be treated as
-examples of the release policy. A new release must include the valid publisher
-signature; an unsigned or repackaged executable is not an official Axiom build.
+Official Windows installers are published through the native Velopack packer.
+Authenticode signing is preferred and supported through Signtool or Azure
+Artifact Signing, but an unsigned release remains possible while the signing
+identity is being established. A signed release should include a valid publisher
+signature; always verify GitHub's release provenance and the feed hashes rather
+than treating a missing signature as proof that a file is safe.
 Compare the release asset's SHA-256 with the published `releases.win.json` feed.
 Do not bypass Defender by disabling protection or adding broad exclusions.
 Submit suspected false positives to Microsoft as a software-developer sample

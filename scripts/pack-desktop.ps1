@@ -17,9 +17,6 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-if ($Publish -and -not $SignParams -and -not $AzureTrustedSignFile) {
-  throw 'Refusing to publish an unsigned release. Supply -SignParams or -AzureTrustedSignFile.'
-}
 if ($SignParams -and $AzureTrustedSignFile) {
   throw 'Choose either -SignParams or -AzureTrustedSignFile, not both.'
 }
@@ -184,6 +181,9 @@ try {
   }
 
   if ($Publish) {
+    if (-not $SignParams -and -not $AzureTrustedSignFile) {
+      Write-Warning 'Publishing without Authenticode signing. Prefer -SignParams or -AzureTrustedSignFile for established release reputation.'
+    }
     if (-not $token) {
       throw 'No GitHub token found. Pass -GitHubToken or authenticate with gh auth login.'
     }

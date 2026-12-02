@@ -128,4 +128,4 @@ Packing needs extra tools (Rust, `vpk`, and the icon generator's Python); see [b
 
 The app, Windows taskbar, and installer artwork are generated from the same Keystone mark: a light "A" with a clay full stop on a neutral charcoal tile. The main window picks a frame from the Windows icon resource at its monitor's DPI.
 
-`AxiomDesktop-win-Setup.exe` is the native Velopack installer for Axiom. Use it directly for install or repair; it does not extract and execute a second installer from a custom wrapper. Command-line arguments, including `--silent` and `--installto`, go directly to Velopack. Official release executables are Authenticode-signed.
+`AxiomDesktop-win-Setup.exe` is the native Velopack installer for Axiom. Use it directly for install or repair; it does not extract and execute a second installer from a custom wrapper. Command-line arguments, including `--silent` and `--installto`, go directly to Velopack. Verify releases through GitHub's asset page and the published feed hashes; releases are Authenticode-signed when the signing identity is configured.
