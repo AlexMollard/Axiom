@@ -240,6 +240,14 @@ pub fn run() {
                 bounds_seq: AtomicU64::new(0),
             });
 
+            let integration_handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = integration_handle.state::<AppRuntime>();
+                if let Err(err) = state.backend.sync_copilot_integration() {
+                    eprintln!("Copilot integration sync warning: {err}");
+                }
+            });
+
             if let Err(err) = setup_tray(app.handle(), &status_label) {
                 eprintln!("Tray setup warning: {err}");
             }

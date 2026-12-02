@@ -128,6 +128,7 @@ export async function copilotInstallation({ home, env, root, node = process.exec
       catch (error) { throw new Error(`${path.basename(file)}: ${error.message}`); }
     };
     const hooks = await read(paths.hooksFile), settings = await read(paths.settingsFile), mcp = await read(paths.mcpFile);
+    const instructions = await readText(paths.instructionsFile);
     const expected = copilotHooksFile({ node, script, platform });
     const field = platform === 'win32' ? 'powershell' : 'bash';
     const problems = [];
@@ -138,6 +139,8 @@ export async function copilotInstallation({ home, env, root, node = process.exec
     const entry = mcp?.mcpServers?.axiom, wanted = copilotMcpEntry({ node, root, configPath, platform });
     const registered = isObject(entry) && typeof entry.command === 'string' && samePath(entry.command, wanted.command, platform) && Array.isArray(entry.args) && wanted.args.every((arg, index) => typeof entry.args[index] === 'string' && samePath(entry.args[index], arg, platform));
     if (!registered) problems.push('The Axiom MCP server is not registered in mcp-config.json.');
+    const wantedInstructions = copilotInstructions({contract: path.join(root, 'integrations', 'instructions.md'), platform});
+    if (instructions !== wantedInstructions) problems.push('Managed Copilot instructions do not match this Axiom installation.');
     return { configured: problems.length === 0, source: paths.hooksFile, detail: problems.length ? problems.join(' ') : 'All four Axiom hooks and the MCP server are configured.' };
   } catch (error) { return { configured: false, detail: `Configuration unavailable: ${error.message}` }; }
 }

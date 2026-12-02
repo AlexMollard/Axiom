@@ -357,6 +357,52 @@ impl BackendManager {
         })
     }
 
+    pub fn sync_copilot_integration(&self) -> Result<(), String> {
+        let Some(app_root) = find_app_root() else {
+            return Err(
+                "Could not find Axiom installation for Copilot integration sync.".to_string(),
+            );
+        };
+        let script = app_root.join("scripts").join("sync-copilot.mjs");
+        if !script.is_file() {
+            return Err(format!(
+                "Copilot integration sync script is missing from {}.",
+                script.display()
+            ));
+        }
+        let mut cmd = Command::new(find_node_binary());
+        cmd.arg(&script)
+            .current_dir(&app_root)
+            .env("AXIOM_CONFIG", &self.config_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = cmd
+            .output()
+            .map_err(|error| format!("Failed to synchronize the Copilot integration: {error}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        Err(if detail.is_empty() {
+            format!("Copilot integration sync exited with {}", output.status)
+        } else {
+            format!("Copilot integration sync failed: {detail}")
+        })
+    }
+
     pub fn ensure_running(&self) -> BackendStatus {
         if let Ok(Some(health)) = self.probe_health() {
             if health.ok {
@@ -388,7 +434,17 @@ impl BackendManager {
 
                 if !has_child && (needs_api_upgrade || needs_version_restart) {
                     let old_ver = health.api_version.unwrap_or(0);
-                    if let Err(err) = self.restart_attached_via_script(false) {
+                    let restart_result = self
+                        .restart_attached_via_script(false)
+                        .or_else(|owned_error| {
+                            self.restart_attached_via_script(true)
+                                .map_err(|takeover_error| {
+                                    format!(
+                                        "Owned restart failed: {owned_error}; takeover failed: {takeover_error}"
+                                    )
+                                })
+                        });
+                    if let Err(err) = restart_result {
                         if let Ok(mut s) = self.state.lock() {
                             s.backend_version = health.app_version.clone();
                             if !needs_api_upgrade {

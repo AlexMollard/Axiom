@@ -10,6 +10,14 @@ import {
   shouldSkipDesktopInstall,
 } from '../scripts/desktop-installer.mjs';
 
+test('desktop package includes the integration installer and its local dependency', async () => {
+  const script = await fs.readFile(new URL('../scripts/pack-desktop.ps1', import.meta.url), 'utf8');
+  for (const name of ['install.mjs', 'desktop-installer.mjs', 'sync-copilot.mjs']) {
+    assert.match(script, new RegExp(`['"]${name.replaceAll('.', '\\.')}['"]`), `${name} is not staged`);
+    await fs.access(new URL(`../scripts/${name}`, import.meta.url));
+  }
+});
+
 test('shouldSkipDesktopInstall honors platform, flag, env var, and temp fixtures', () => {
   assert.equal(shouldSkipDesktopInstall({platform: 'linux', homeDir: 'C:\\Users\\alex', tmpDir: 'C:\\Temp'}).skip, true);
   assert.equal(shouldSkipDesktopInstall({platform: 'win32', skipFlag: true, homeDir: 'C:\\Users\\alex', tmpDir: 'C:\\Temp'}).skip, true);

@@ -381,6 +381,45 @@ test('installer registers Copilot hooks, MCP server and instructions beside exis
   assert.deepEqual(await Promise.all(files.map(file => fs.readFile(file, 'utf8'))), before);
 });
 
+test('desktop sync repairs stale Copilot paths once and is idempotent', async t => {
+  const f = await fixture(t);
+  let result = run(f, 'scripts/install.mjs', ['--skip-desktop']);
+  assert.equal(result.status, 0, result.stderr);
+  const dir = path.join(f.home, '.copilot');
+  const files = [
+    path.join(dir, 'hooks', 'axiom.json'),
+    path.join(dir, 'mcp-config.json'),
+    path.join(dir, 'instructions', 'axiom.instructions.md'),
+  ];
+  const stale = path.join(f.root, 'old Axiom installation');
+  for (const file of files) {
+    const content = await fs.readFile(file, 'utf8');
+    await fs.writeFile(file, content.replaceAll(forward(f.app), forward(stale)));
+  }
+  assert.equal(statusFromApp(f).harnesses[2].installation.configured, false);
+
+  result = run(f, 'scripts/sync-copilot.mjs');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /integration synchronized/);
+  const status = statusFromApp(f).harnesses[2];
+  assert.equal(status.installation.configured, true, status.installation.detail);
+  const before = await Promise.all(files.map(file => fs.readFile(file, 'utf8')));
+  const snapshots = path.join(f.root, 'backups', 'installation');
+  const snapshotCount = (await fs.readdir(snapshots)).length;
+
+  result = run(f, 'scripts/sync-copilot.mjs');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /already matches/);
+  assert.deepEqual(await Promise.all(files.map(file => fs.readFile(file, 'utf8'))), before);
+  assert.equal((await fs.readdir(snapshots)).length, snapshotCount);
+
+  await fs.writeFile(path.join(dir, 'settings.json'), JSON.stringify({disableAllHooks: true}));
+  result = run(f, 'scripts/sync-copilot.mjs');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /already match/);
+  assert.equal((await fs.readdir(snapshots)).length, snapshotCount, 'a disabled but current installation is not rewritten');
+});
+
 test('installer writes Copilot files under COPILOT_HOME and warns when settings disable hooks', async t => {
   const f = await fixture(t);
   const custom = path.join(f.root, 'custom copilot');

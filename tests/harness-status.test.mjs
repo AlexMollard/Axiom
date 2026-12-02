@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { observeHarness, getHarnessStatus } from '../src/harness-status.mjs';
-import { copilotHooksFile, copilotMcpEntry } from '../src/copilot-integration.mjs';
+import { copilotHooksFile, copilotInstructions, copilotMcpEntry } from '../src/copilot-integration.mjs';
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-harness-'));
@@ -94,6 +94,8 @@ test('Copilot installation needs every hook, the exact guard matcher and this ch
   const hooks = copilotHooksFile({ node: process.execPath, script: path.join(repo, 'integrations', 'copilot-hook.mjs') });
   const mcp = { mcpServers: { axiom: copilotMcpEntry({ node: process.execPath, root: repo, configPath: config.configPath }) } };
   await fs.mkdir(path.join(dir, 'hooks'), { recursive: true });
+  await fs.mkdir(path.join(dir, 'instructions'), { recursive: true });
+  await fs.writeFile(path.join(dir, 'instructions', 'axiom.instructions.md'), copilotInstructions({contract: path.join(repo, 'integrations', 'instructions.md')}));
   const write = (name, value) => fs.writeFile(path.join(dir, name), typeof value === 'string' ? value : JSON.stringify(value));
   const state = async () => (await getHarnessStatus(config)).harnesses[2].installation;
   const status = async (files, expected, detail) => {
