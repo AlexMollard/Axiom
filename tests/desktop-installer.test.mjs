@@ -16,6 +16,10 @@ test('desktop package includes the integration installer and its local dependenc
     assert.match(script, new RegExp(`['"]${name.replaceAll('.', '\\.')}['"]`), `${name} is not staged`);
     await fs.access(new URL(`../scripts/${name}`, import.meta.url));
   }
+  assert.match(script, /Axiom\.CallbackShim/, 'the setup wrapper must carry a fixed update callback');
+  const setup = await fs.readFile(new URL('../scripts/AxiomSetup.cs', import.meta.url), 'utf8');
+  assert.match(setup, /PrepareLegacyUpdateCallback/);
+  assert.match(setup, /ProcessPathEquals\(process, App\)/);
 });
 
 test('shouldSkipDesktopInstall honors platform, flag, env var, and temp fixtures', () => {

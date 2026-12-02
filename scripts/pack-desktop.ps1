@@ -164,6 +164,7 @@ try {
   try {
     & $setupCompiler /nologo /target:winexe /optimize+ /codepage:65001 "/out:$themedSetup" "/win32icon:$iconPath" `
       "/resource:$setupExe,Axiom.VelopackSetup" "/resource:$root\src-tauri\icons\128x128.png,Axiom.Emblem" `
+      "/resource:$exePath,Axiom.CallbackShim" `
       /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'AxiomSetup.cs') $setupVersionFile
     if ($LASTEXITCODE -ne 0) { throw "Axiom Setup launcher build failed with exit code $LASTEXITCODE" }
     [IO.File]::Move($themedSetup, $setupExe, $true)

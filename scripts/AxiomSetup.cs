@@ -29,7 +29,11 @@ internal static class AxiomSetup
         // Preserve Velopack's command-line contract, including --silent and --installto.
         if (args.Length != 0)
         {
-            try { return RunVelopack(string.Join(" ", args.Select(Quote))); }
+            try
+            {
+                PrepareLegacyUpdateCallback();
+                return RunVelopack(string.Join(" ", args.Select(Quote)));
+            }
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
         }
 
@@ -154,6 +158,7 @@ internal static class AxiomSetup
                     await Task.Run(() => {
                         if (!Equals(installed, InstalledVersion()))
                             throw new InvalidOperationException("The installed version changed. Close and reopen setup.");
+                        PrepareLegacyUpdateCallback();
                         int exitCode = RunVelopack("--silent");
                         if (exitCode != 0) throw new InvalidOperationException("Velopack setup exited with code " + exitCode + ".");
                         if (InstalledVersion() != target) throw new InvalidOperationException("Setup did not install version " + target + ".");
@@ -218,6 +223,57 @@ internal static class AxiomSetup
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    private static void PrepareLegacyUpdateCallback()
+    {
+        var installed = InstalledVersion();
+        if (installed == null || installed > new Version(1, 3, 13) || installed >= Target) return;
+
+        var legacyProcesses = Process.GetProcessesByName("axiom")
+            .Where(process => ProcessPathEquals(process, App))
+            .ToArray();
+        foreach (var process in legacyProcesses)
+        {
+            try
+            {
+                if (!process.HasExited) process.Kill();
+                if (!process.WaitForExit(15000))
+                    throw new InvalidOperationException("Axiom did not exit. Close it and run setup again.");
+            }
+            finally { process.Dispose(); }
+        }
+
+        var temp = App + ".callback-" + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var source = Bundle.GetManifestResourceStream("Axiom.CallbackShim"))
+            {
+                if (source == null)
+                    throw new InvalidOperationException("This installer does not contain the Axiom update callback.");
+                using (var destination = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    source.CopyTo(destination);
+            }
+            File.Replace(temp, App, null);
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
+    private static bool ProcessPathEquals(Process process, string expected)
+    {
+        try
+        {
+            return String.Equals(
+                Path.GetFullPath(process.MainModule.FileName),
+                Path.GetFullPath(expected),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (InvalidOperationException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
     }
 
     private static string Quote(string value)
