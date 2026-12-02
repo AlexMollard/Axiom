@@ -228,7 +228,7 @@ internal static class AxiomSetup
     private static void PrepareLegacyUpdateCallback()
     {
         var installed = InstalledVersion();
-        if (installed == null || installed > new Version(1, 3, 13) || installed >= Target) return;
+        if (installed == null) return;
 
         var legacyProcesses = Process.GetProcessesByName("axiom")
             .Where(process => ProcessPathEquals(process, App))
@@ -244,22 +244,42 @@ internal static class AxiomSetup
             finally { process.Dispose(); }
         }
 
-        var temp = App + ".callback-" + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        if (installed <= new Version(1, 3, 13))
         {
-            using (var source = Bundle.GetManifestResourceStream("Axiom.CallbackShim"))
+            var temp = App + ".callback-" + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                if (source == null)
-                    throw new InvalidOperationException("This installer does not contain the Axiom update callback.");
-                using (var destination = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    source.CopyTo(destination);
+                using (var source = Bundle.GetManifestResourceStream("Axiom.CallbackShim"))
+                {
+                    if (source == null)
+                        throw new InvalidOperationException("This installer does not contain the Axiom update callback.");
+                    using (var destination = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        source.CopyTo(destination);
+                }
+                File.Replace(temp, App, null);
             }
-            File.Replace(temp, App, null);
+            catch
+            {
+                try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                throw;
+            }
         }
-        catch
+
+        var callback = new ProcessStartInfo(App, "--veloapp-obsolete " + installed)
         {
-            try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            throw;
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(App)
+        };
+        using (var process = Process.Start(callback))
+        {
+            if (!process.WaitForExit(30000))
+            {
+                process.Kill();
+                throw new InvalidOperationException("Axiom's update preparation did not finish. Close other Axiom processes and try again.");
+            }
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException("Axiom's update preparation exited with code " + process.ExitCode + ".");
         }
     }
 

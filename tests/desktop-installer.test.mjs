@@ -20,6 +20,7 @@ test('desktop package includes the integration installer and its local dependenc
   const setup = await fs.readFile(new URL('../scripts/AxiomSetup.cs', import.meta.url), 'utf8');
   assert.match(setup, /PrepareLegacyUpdateCallback/);
   assert.match(setup, /ProcessPathEquals\(process, App\)/);
+  assert.match(setup, /--veloapp-obsolete/);
 });
 
 test('shouldSkipDesktopInstall honors platform, flag, env var, and temp fixtures', () => {
