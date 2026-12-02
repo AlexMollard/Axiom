@@ -1,0 +1,79 @@
+name: Release signed Axiom desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+      ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+      ARTIFACT_SIGNING_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_PROFILE }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Velopack CLI
+        shell: pwsh
+        run: dotnet tool install --global vpk --version 1.3.39-g8d2844f
+
+      - name: Verify signing configuration
+        shell: pwsh
+        run: |
+          $missing = @(
+            if (-not $env:ARTIFACT_SIGNING_ENDPOINT) { 'AZURE_ARTIFACT_SIGNING_ENDPOINT' }
+            if (-not $env:ARTIFACT_SIGNING_ACCOUNT) { 'AZURE_ARTIFACT_SIGNING_ACCOUNT' }
+            if (-not $env:ARTIFACT_SIGNING_PROFILE) { 'AZURE_ARTIFACT_SIGNING_PROFILE' }
+          )
+          if ($missing.Count) { throw "Missing repository variables: $($missing -join ', ')" }
+
+      - name: Sign in to Azure with OIDC
+        uses: azure/login@8c334a195cbb38e46038007b304988d888bf676a
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Artifact Signing client tools
+        shell: pwsh
+        run: winget install --exact --id Microsoft.Azure.ArtifactSigningClientTools --accept-package-agreements --accept-source-agreements --disable-interactivity
+
+      - name: Write Artifact Signing metadata
+        shell: pwsh
+        run: |
+          $metadata = @{
+            Endpoint = $env:ARTIFACT_SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:ARTIFACT_SIGNING_ACCOUNT
+            CertificateProfileName = $env:ARTIFACT_SIGNING_PROFILE
+            CorrelationId = "${{ github.repository }}-${{ github.run_id }}"
+          }
+          $metadata | ConvertTo-Json | Set-Content -LiteralPath artifact-signing.json -Encoding utf8
+
+      - name: Test
+        shell: pwsh
+        run: |
+          npm ci
+          npm test
+
+      - name: Pack and publish signed release
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/pack-desktop.ps1 `
+            -Publish `
+            -AzureTrustedSignFile (Resolve-Path artifact-signing.json).Path
+

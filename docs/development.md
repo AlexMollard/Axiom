@@ -35,6 +35,17 @@ npm run desktop:release  # pack, then upload to GitHub Releases (needs a token)
 
 `desktop:pack` builds the interface and the release binary, then produces Velopack's native Setup launcher. It does not wrap an installer, extract an embedded executable, replace a running executable, or spawn a hidden migration payload. The package includes the integration installers. At desktop startup, the shell retries a stale backend restart with an owned takeover and idempotently synchronizes Axiom-managed Copilot hooks, MCP registration and instructions to the current packaged installation, preserving rollback copies before a stale-path repair. It reads a GitHub token from `-GitHubToken`, `AXIOM_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token` to fetch previous releases for delta packages, and requires one for `-Publish`. Publication is refused unless one Authenticode method is supplied: `-SignParams` / `AXIOM_SIGN_PARAMS` or `-AzureTrustedSignFile` / `AXIOM_AZURE_TRUSTED_SIGN_FILE`. Run `npm run desktop:icons` first if you changed the icon artwork. The generator verifies that the Windows icon contains every size from 16 to 256 pixels used by the package.
 
+The repository's release workflow uses Azure Artifact Signing with GitHub OIDC.
+Before creating a `v*` tag, provision an Artifact Signing account and validated
+certificate profile in a region supported by Microsoft, then configure the
+non-secret repository variables
+`AZURE_ARTIFACT_SIGNING_ENDPOINT`, `AZURE_ARTIFACT_SIGNING_ACCOUNT` and
+`AZURE_ARTIFACT_SIGNING_PROFILE`. Configure the GitHub Entra application as
+repository secrets named `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and
+`AZURE_SUBSCRIPTION_ID`; OIDC keeps client secrets out of the repository. Do not
+select Australia East unless Microsoft adds an Artifact Signing endpoint for it;
+use the endpoint shown for the account in Azure.
+
 The published Setup executable is the native Velopack installer with Axiom's package manifest, icon and splash metadata. Command-line arguments, including `--silent` and `--installto`, use Velopack directly. In-app updates request a graceful authenticated backend shutdown before applying the package.
 
 ### Forking
