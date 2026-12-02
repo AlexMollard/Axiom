@@ -1,5 +1,3 @@
-.sidebar .utility-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.sidebar .utility-nav a { display: flex; align-items: center; justify-content: flex-start; gap: 7px; padding: 9px 6px; font-size: 11px; }
 .usage-page-heading, .usage-summary-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .usage-page-heading { margin-bottom: 24px; }
 .usage-heading-actions { display: flex; align-items: center; gap: 16px; padding-top: 8px; flex-shrink: 0; }
@@ -102,8 +100,6 @@
   .usage-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 740px) {
-  .sidebar .utility-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); max-width: 100%; }
-  .sidebar .utility-nav a { display: grid; justify-content: center; gap: 5px; padding: 9px 3px; font-size: 10px; }
   .usage-page-heading { flex-wrap: wrap; gap: 8px; }
   .usage-heading-actions { width: 100%; justify-content: space-between; padding-top: 0; }
   .usage-pulse { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 0; }

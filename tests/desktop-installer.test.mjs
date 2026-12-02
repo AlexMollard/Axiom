@@ -21,6 +21,8 @@ test('desktop package includes the integration installer and its local dependenc
   assert.match(setup, /PrepareLegacyUpdateCallback/);
   assert.match(setup, /ProcessPathEquals\(process, App\)/);
   assert.match(setup, /--veloapp-obsolete/);
+  const usageCss = await fs.readFile(new URL('../client/src/UsageViews.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(usageCss, /\\.sidebar \\.utility-nav/, 'Usage page styles must not reflow global sidebar navigation');
 });
 
 test('shouldSkipDesktopInstall honors platform, flag, env var, and temp fixtures', () => {

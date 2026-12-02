@@ -106,7 +106,9 @@ function pinsFrom(html) {
 }
 
 function NoteRow({ note, excerpt = false }) {
-  return <a className="note-row" href={noteUrl(note.path)}><span className="note-glyph"><FileText size={18} strokeWidth={1.7} aria-hidden="true" /></span><span className="note-row-main"><strong title={note.title}>{note.title}</strong><small>{excerpt && note.excerpt ? note.excerpt : note.path}</small></span><span className="note-row-meta"><span className="badge">{reviewLabel(note)}</span>{['archived', 'superseded'].includes((note.status || '').toLowerCase()) && <span className="badge">{note.status}</span>}<small>{time(note.updated)}</small></span><ArrowUpRight className="row-arrow" size={18} strokeWidth={1.7} aria-hidden="true" /></a>;
+  const delivered = note.usage?.lastUsedAt && note.usage.lastUsedAt > note.updated ? note.usage.lastUsedAt : null;
+  const deliverySource = note.usage?.lastSource === 'copilot' ? 'GitHub Copilot' : note.usage?.lastSource === 'claude' ? 'Claude Code' : note.usage?.lastSource || 'MCP';
+  return <a className="note-row" href={noteUrl(note.path)}><span className="note-glyph"><FileText size={18} strokeWidth={1.7} aria-hidden="true" /></span><span className="note-row-main"><strong title={note.title}>{note.title}</strong><small>{excerpt && note.excerpt ? note.excerpt : note.path}</small></span><span className="note-row-meta"><span className="badge">{reviewLabel(note)}</span>{['archived', 'superseded'].includes((note.status || '').toLowerCase()) && <span className="badge">{note.status}</span>}<small title={delivered ? `${deliverySource} received this note at ${new Date(delivered).toLocaleString()}` : undefined}>{delivered ? `${time(delivered)} · ${deliverySource}` : time(note.updated)}</small></span><ArrowUpRight className="row-arrow" size={18} strokeWidth={1.7} aria-hidden="true" /></a>;
 }
 
 function Panel({ title, action, children, className = '' }) {
@@ -440,6 +442,7 @@ function MainApp({ detached = false }) {
   }, [catalog, detached, commitNavigate]);
 
   useEffect(() => {
+    let usageRefreshTimer = null;
     const unsub = subscribeVaultEvents({
       onStatus: setSseStatus,
       onCatalog: payload => {
@@ -454,8 +457,18 @@ function MainApp({ detached = false }) {
           setNoteRefresh(n => n + 1);
         }
       },
+      onUsage: () => {
+        clearTimeout(usageRefreshTimer);
+        usageRefreshTimer = setTimeout(() => {
+          setCatalogRefresh(n => n + 1);
+          usageRefreshTimer = null;
+        }, 250);
+      },
     });
-    return unsub;
+    return () => {
+      clearTimeout(usageRefreshTimer);
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -1266,12 +1279,15 @@ function Overview({ notes, groups, data, activity, setActivity }) {
   const [workspaceFolder, setWorkspaceFolder] = useState('work');
   const personalWorkspaces = groups.filter(group => group.id === 'personal' || group.group === 'personal');
   const folderWorkspaces = groups.filter(group => group.group === workspaceFolder && group.id !== 'personal').sort((a, b) => b.notes.length - a.notes.length).slice(0, workspaceFolder === 'work' ? 4 : 5);
-  const activityNotes = latest(notes.filter(n => !proposal(n) && !n.path.startsWith('Agents/Handovers/') && (activity === 'all' || n.owner === activity))).slice(0, 6);
+  const activityNotes = [...notes]
+    .filter(n => !proposal(n) && !n.path.startsWith('Agents/Handovers/') && (activity === 'all' || n.owner === activity))
+    .sort((a, b) => (b.usage?.lastUsedAt || b.updated).localeCompare(a.usage?.lastUsedAt || a.updated) || b.updated.localeCompare(a.updated) || a.path.localeCompare(b.path))
+    .slice(0, 6);
   return <>
     <div className="page-heading"><div><p className="eyebrow">Your knowledge, together</p><h1>Overview</h1><p className="page-description">Notes, decisions, and context across your vault.</p></div><div className="heading-actions"><span className="page-date">{new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}</span><a className="button" href={routeUrl({ kind: 'cleanup' })}><ScanSearch size={17} aria-hidden="true" />Clean up</a></div></div>
     <div className="metrics">{[['Notes in your vault', notes.length, 'all', FileText], ['Your notes', notes.filter(n => n.owner === 'owner').length, 'owner', UserRound], ['Agent memory', notes.filter(n => n.owner === 'agent').length, 'agent', Bot]].map(([label, count, kind, Icon]) => <a className="metric" href={routeUrl({ kind })} key={kind}><span className="metric-icon"><Icon size={18} strokeWidth={1.7} aria-hidden="true" /></span><span><span className="metric-label">{label}</span><strong className="metric-value">{count}</strong></span><ArrowUpRight className="metric-arrow" size={18} strokeWidth={1.7} aria-hidden="true" /></a>)}</div>
     <div className="dashboard-grid">
-      <Panel title="Latest activity" className="panel-activity" action={<div className="segmented" aria-label="Filter latest activity">{[['all', 'All'], ['owner', 'Yours'], ['agent', 'Agents']].map(([v, label]) => <button key={v} type="button" className={activity === v ? 'active' : ''} aria-pressed={activity === v} onClick={() => setActivity(v)}>{label}</button>)}</div>}><div>{activityNotes.length ? activityNotes.map(n => <NoteRow key={n.path} note={n} />) : <Empty>No recent activity in this view.</Empty>}</div><div className="panel-footer"><span>Latest file changes · handovers hidden</span><a href="/?view=all">View library <ArrowRight size={18} strokeWidth={1.7} aria-hidden="true" /></a></div></Panel>
+      <Panel title="Latest activity" className="panel-activity" action={<div className="segmented" aria-label="Filter latest activity">{[['all', 'All'], ['owner', 'Yours'], ['agent', 'Agents']].map(([v, label]) => <button key={v} type="button" className={activity === v ? 'active' : ''} aria-pressed={activity === v} onClick={() => setActivity(v)}>{label}</button>)}</div>}><div>{activityNotes.length ? activityNotes.map(n => <NoteRow key={n.path} note={n} />) : <Empty>No recent activity in this view.</Empty>}</div><div className="panel-footer"><span>Latest file changes or memory deliveries · handovers hidden</span><a href="/?view=all">View library <ArrowRight size={18} strokeWidth={1.7} aria-hidden="true" /></a></div></Panel>
       <Panel title="Pinned" className="panel-pinned" action={<a href={noteUrl('Home.md')}>Home note <ArrowUpRight size={18} strokeWidth={1.7} aria-hidden="true" /></a>}><div className="pinned-list">{pinned.length ? pinned.map((p, i) => <a className="pin-link" href={p.href} key={i}><FileText size={18} strokeWidth={1.7} aria-hidden="true" />{p.title}<ArrowUpRight size={18} strokeWidth={1.7} aria-hidden="true" /></a>) : <Empty>Add links under Pinned in Home.md.</Empty>}</div></Panel>
       <Panel title="Review queue" className="panel-review" action={<a href="/?view=review">View queue <ArrowRight size={18} strokeWidth={1.7} aria-hidden="true" /></a>}>{notes.some(pendingReview) ? latest(notes.filter(pendingReview)).slice(0, 2).map(n => <NoteRow key={n.path} note={n} />) : <Empty>You’re caught up. No active unreviewed agent notes.</Empty>}</Panel>
       <Panel title="Your workspaces" className="panel-projects" action={<a href="/?view=projects">All workspaces <ArrowRight size={18} strokeWidth={1.7} aria-hidden="true" /></a>}>

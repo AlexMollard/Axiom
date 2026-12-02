@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig, catalog, writeNote, saveFromEditor, search, policies } from '../src/memory.mjs';
+import { loadConfig, catalog, writeNote, saveFromEditor, search, policies, readNote } from '../src/memory.mjs';
 import { readWorkspaceIcons, serializeWorkspaceIcons } from '../src/workspace-icons.mjs';
 import { workspaceDetail, updateWorkspace, deleteWorkspace } from '../src/management.mjs';
 import { getCleanup } from '../src/cleanup.mjs';
@@ -43,6 +43,7 @@ test('personal workspace appears in /api/catalog top-level and stays outside wor
   await saveFromEditor(config, 'Agents/Workspace icons.md', serializeWorkspaceIcons({ global: 'library' }), 'new');
   await writeNote(config, 'Agents/Memory/Projects/personal/prefs.md', '# Prefs\r\nUse dark theme.\r\n', 'new', 'user');
   await saveFromEditor(config, 'Owner/Notes/about.md', '---\r\nproject: personal\r\n---\r\n# About Sam\r\nPrefers concise diffs.\r\n', 'new');
+  await readNote(config, 'Owner/Notes/about.md', {source: 'copilot'});
 
   const server = createServer(config);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -66,6 +67,9 @@ test('personal workspace appears in /api/catalog top-level and stays outside wor
 
   const personalNotes = body.notes.filter(n => n.project === 'personal').map(n => n.path).sort();
   assert.deepEqual(personalNotes, ['Agents/Memory/Projects/personal/prefs.md', 'Owner/Notes/about.md']);
+  const delivered = body.notes.find(note => note.path === 'Owner/Notes/about.md');
+  assert.equal(delivered.usage.lastSource, 'copilot');
+  assert.ok(delivered.usage.lastUsedAt);
 });
 
 test('personal workspace is protected from deletion and updates keep it top-level', async t => {

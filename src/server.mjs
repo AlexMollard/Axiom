@@ -306,7 +306,8 @@ export function createServer(config, configId = null) {
           { id: 'personal', name: workspaceNames.personal, icon: workspaceIcons.personal || null, group: workspaceGroups.personal },
           ...config.projects.filter(({ id }) => id !== 'personal').map(({ id, name }) => ({ id, name: name || id, icon: workspaceIcons[id] || null, group: workspaceGroups[id] })),
         ];
-        return json(200, { notes: notes.map(note => ({...note, deleteBlockedReason: protectedDeletionReason(note.path)})), usageTracking, vaultName: path.basename(config.vault), vaultId: hash(config.vault), protection: 'rule-level', workspaceIcons, workspaceIconNodes, workspaceNames, workspaceGroups, projects });
+        const usageByPath = new Map((await getNoteUsage(config, notes)).notes.map(note => [note.path, note.usage]));
+        return json(200, { notes: notes.map(note => ({...note, usage: usageByPath.get(note.path) || null, deleteBlockedReason: protectedDeletionReason(note.path)})), usageTracking, vaultName: path.basename(config.vault), vaultId: hash(config.vault), protection: 'rule-level', workspaceIcons, workspaceIconNodes, workspaceNames, workspaceGroups, projects });
       }
       if (url.pathname === '/api/workspace') { await maybeReloadConfig(config); return json(200, await workspaceDetail(config, url.searchParams.get('id'))); }
       if (url.pathname === '/api/workspace-icons') return json(200, await searchWorkspaceIcons(config, url.searchParams.get('q') || '', Number(url.searchParams.get('limit') || 24)));
