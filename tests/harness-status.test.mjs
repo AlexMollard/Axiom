@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { observeHarness, getHarnessStatus } from '../src/harness-status.mjs';
+import { copilotHooksFile, copilotMcpEntry } from '../src/copilot-integration.mjs';
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-harness-'));
@@ -84,6 +85,62 @@ test('Claude installation requires the full command and exact matcher', async t 
   assert.equal(await status({ hooks, disableAllHooks: true }), false);
   assert.equal(await status({ hooks: { ...hooks, PreToolUse: [{ matcher: 'Write', hooks: [handler] }] } }), false);
   assert.equal(await status({ hooks: { ...hooks, SessionStart: [{ hooks: [{ type: 'command', command: process.execPath, args: [target] }] }] } }), false);
+});
+
+test('Copilot installation needs every hook, the exact guard matcher and this checkout\'s MCP server', async t => {
+  const { config } = await fixture(t);
+  const repo = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const dir = path.join(config.harnessHome, '.copilot');
+  const hooks = copilotHooksFile({ node: process.execPath, script: path.join(repo, 'integrations', 'copilot-hook.mjs') });
+  const mcp = { mcpServers: { axiom: copilotMcpEntry({ node: process.execPath, root: repo, configPath: config.configPath }) } };
+  await fs.mkdir(path.join(dir, 'hooks'), { recursive: true });
+  const write = (name, value) => fs.writeFile(path.join(dir, name), typeof value === 'string' ? value : JSON.stringify(value));
+  const state = async () => (await getHarnessStatus(config)).harnesses[2].installation;
+  const status = async (files, expected, detail) => {
+    for (const [name, value] of Object.entries(files)) await write(name, value);
+    const result = await state();
+    assert.equal(result.configured, expected, result.detail);
+    if (detail) assert.match(result.detail, detail);
+  };
+  assert.equal((await state()).configured, false);
+  await status({ 'hooks/axiom.json': hooks }, false, /MCP server/);
+  await status({ 'mcp-config.json': mcp }, true);
+  await status({ 'settings.json': { disableAllHooks: true } }, false, /disabled/);
+  await status({ 'settings.json': {} }, true);
+  const stripped = structuredClone(hooks);
+  delete stripped.hooks.preToolUse[0].matcher;
+  await status({ 'hooks/axiom.json': stripped }, false, /preToolUse/);
+  const narrowed = structuredClone(hooks);
+  narrowed.hooks.preToolUse[0].matcher = '^powershell$';
+  await status({ 'hooks/axiom.json': narrowed }, false, /preToolUse/);
+  await status({ 'hooks/axiom.json': hooks }, true);
+  const other = structuredClone(mcp);
+  other.mcpServers.axiom.args[0] = '/somewhere/else/integrations/mcp.mjs';
+  await status({ 'mcp-config.json': other }, false, /MCP server/);
+  await status({ 'mcp-config.json': mcp, 'hooks/axiom.json': '{not json' }, false, /Configuration unavailable/);
+});
+
+test('Copilot is reported with its own observed events and no qualification', async t => {
+  const { root, config } = await fixture(t);
+  await fs.writeFile(config.configPath, JSON.stringify({ vault: config.vault }));
+  const dir = path.join(root, '.state', 'first-note-evidence');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'summary.json'), JSON.stringify({ result: { code: 0 }, unique: true, proofs: { gamma: true, delta: true } }));
+  assert.equal(await observeHarness(config, 'copilot', 'sessionStart'), true);
+  assert.equal(await observeHarness(config, 'copilot', 'userPromptSubmitted'), true);
+  assert.equal(await observeHarness(config, 'copilot', 'subagentStart'), true);
+  assert.equal(await observeHarness(config, 'copilot', 'preToolUse'), false, 'the guard is not a context delivery and is not observed');
+  assert.equal(await observeHarness(config, 'copilot', 'SessionStart'), false, 'event names are not shared with Claude Code');
+  assert.equal(await observeHarness(config, 'claude', 'sessionStart'), false);
+  const { harnesses } = await getHarnessStatus(config);
+  assert.deepEqual(harnesses.map(harness => harness.id), ['omp', 'claude', 'copilot']);
+  const copilot = harnesses[2];
+  assert.equal(copilot.name, 'GitHub Copilot');
+  assert.equal(copilot.qualification, null, 'first-note evidence was not produced by Copilot');
+  assert.ok(harnesses[0].qualification, 'the same evidence still qualifies omp');
+  assert.equal(copilot.observation.last.outcome, 'success');
+  assert.ok(['sessionStart', 'userPromptSubmitted', 'subagentStart'].includes(copilot.observation.last.event));
+  assert.equal(harnesses[1].observation.last, null);
 });
 
 test('qualification reads private adjacent evidence only for the configured vault', async t => {

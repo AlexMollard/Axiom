@@ -3,9 +3,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { COPILOT_CONTEXT_EVENTS, copilotInstallation } from './copilot-integration.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const events = { omp: ['input', 'before_agent_start', 'before_subagent_spawn'], claude: ['SessionStart', 'UserPromptSubmit', 'SubagentStart'] };
+const events = { omp: ['input', 'before_agent_start', 'before_subagent_spawn'], claude: ['SessionStart', 'UserPromptSubmit', 'SubagentStart'], copilot: [...COPILOT_CONTEXT_EVENTS] };
+const names = { omp: 'omp', claude: 'Claude Code', copilot: 'GitHub Copilot' };
 const stateDirectory = config => path.join(path.dirname(config.configPath || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.config'), 'Axiom', 'config.json')), '.state');
 const journalDirectory = config => path.join(stateDirectory(config), `harness-observations-${createHash('sha256').update(path.resolve(config.vault)).digest('hex').slice(0, 16)}`);
 
@@ -37,8 +39,10 @@ export async function observeHarness(config, id, event) {
   } catch { return false; }
 }
 
-async function configured(home, id) {
+async function configured(home, id, config) {
   try {
+    // A test or embedded home must not be redirected by the ambient COPILOT_HOME.
+    if (id === 'copilot') return await copilotInstallation({ home, env: config.harnessHome ? {} : process.env, root, node: process.execPath, configPath: config.configPath });
     if (id === 'omp') {
       const file = path.join(home, '.omp', 'agent', 'extensions', 'shared-brain.ts');
       const source = await fs.readFile(file, 'utf8');
@@ -64,7 +68,8 @@ async function configured(home, id) {
 
 async function qualification(config, id) {
   try {
-    if (!config.configPath) return null;
+    // No Copilot qualification evidence exists; the first-note evidence below was not produced by Copilot.
+    if (id === 'copilot' || !config.configPath) return null;
     const canonical = JSON.parse(await fs.readFile(config.configPath, 'utf8'));
     if (path.resolve(canonical.vault) !== path.resolve(config.vault)) return null;
     const sources = id === 'claude' ? ['claude-qualification/summary.json', 'first-note-evidence/summary.json'] : ['first-note-evidence/summary.json'];
@@ -100,5 +105,5 @@ async function observations(config) {
 export async function getHarnessStatus(config) {
   const home = config.harnessHome || os.homedir();
   const observed = await observations(config);
-  return { harnesses: await Promise.all(['omp', 'claude'].map(async id => ({ id, name: id === 'omp' ? 'omp' : 'Claude Code', installation: await configured(home, id), qualification: await qualification(config, id), observation: { available: observed.available, reason: observed.reason, last: observed.latest[id] || null } }))) };
+  return { harnesses: await Promise.all(Object.keys(names).map(async id => ({ id, name: names[id], installation: await configured(home, id, config), qualification: await qualification(config, id), observation: { available: observed.available, reason: observed.reason, last: observed.latest[id] || null } }))) };
 }
