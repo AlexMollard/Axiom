@@ -3,9 +3,7 @@ import { ArrowRight, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, FileTe
 import WorkspaceIcon, { registerWorkspaceIconNodes } from './WorkspaceIcon.jsx';
 import { SearchResults, CommandPalette } from './SearchExperience.jsx';
 import { ReviewInbox, ReviewDiff } from './ReviewInbox.jsx';
-import { NoteKnowledge } from './KnowledgeViews.jsx';
 import Notifications from './Notifications.jsx';
-import { UsageSummary } from './UsageViews.jsx';
 import TitleBar from './TitleBar.jsx';
 import StatusBar from './StatusBar.jsx';
 import InNoteFind from './InNoteFind.jsx';
@@ -42,6 +40,8 @@ const HarnessPage = lazy(() => import('./HarnessPage.jsx'));
 const RecoveryPage = lazy(() => import('./RecoveryPage.jsx'));
 const DesktopSettings = lazy(() => import('./DesktopSettings.jsx'));
 const UsagePage = lazy(() => import('./UsageViews.jsx'));
+const UsageSummary = lazy(() => import('./UsageViews.jsx').then(m => ({ default: m.UsageSummary })));
+const NoteKnowledge = lazy(() => import('./KnowledgeViews.jsx').then(m => ({ default: m.NoteKnowledge })));
 const WorkspaceOverview = lazy(() => import('./KnowledgeViews.jsx').then(m => ({ default: m.WorkspaceOverview })));
 const MemoryHealth = lazy(() => import('./KnowledgeViews.jsx').then(m => ({ default: m.MemoryHealth })));
 const DeleteNote = lazy(() => import('./Management.jsx').then(m => ({ default: m.DeleteNote })));
@@ -184,7 +184,7 @@ function Reader({
           <div dangerouslySetInnerHTML={{ __html: parsed.html }} />
         </article>
         <aside className="reader-side">
-          <UsageSummary path={note.path} />
+          <Suspense fallback={<p className="muted">Loading usage…</p>}><UsageSummary path={note.path} /></Suspense>
           <nav className="panel toc" aria-label="On this page">
             <h2>On this page</h2>
             {parsed.headings.length ? parsed.headings.map(h => <a key={h.id} className={'toc-' + h.level.toLowerCase()} href={'#' + encodeURIComponent(h.id)}>{h.title}</a>) : <span className="muted">No section headings</span>}
@@ -193,7 +193,7 @@ function Reader({
         </aside>
       </div>
       <Panel title="Linked from" className="backlinks">{backlinks.length ? backlinks.slice(0, 8).map(n => <NoteRow key={n.path} note={n} />) : <Empty>No incoming links yet.</Empty>}</Panel>
-      <NoteKnowledge note={note} onOpenNote={onOpenNote} />
+      <Suspense fallback={<p className="muted">Loading knowledge…</p>}><NoteKnowledge note={note} onOpenNote={onOpenNote} /></Suspense>
       <Suspense fallback={<p className="muted">Loading note history...</p>}><NoteHistory note={note} onRestored={onRestored} /></Suspense>
     </>
   );
