@@ -185,12 +185,20 @@ pub fn stop_node_backend_for_root(app_root: &Path) {
             return;
         }
         let target = server_mjs.to_string_lossy().replace('/', "\\");
-        let ps_script = "param($t) $procs = Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/', '\\').IndexOf($t, [StringComparison]::OrdinalIgnoreCase) -ge 0 }; foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; $pr = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($pr) { $null = $pr.WaitForExit(5000) } }";
+        let ps_script = "$target = $env:AXIOM_STOP_SERVER; if (-not $target) { exit 2 }; $procs = Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/', '\\').IndexOf($target, [StringComparison]::OrdinalIgnoreCase) -ge 0 }; foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; $pr = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($pr) { $null = $pr.WaitForExit(5000) } }";
         let run_shell = |exe: &str| {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             Command::new(exe)
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script, &target])
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    ps_script,
+                ])
+                .env("AXIOM_STOP_SERVER", &target)
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -771,6 +779,20 @@ mod tests {
         h.update(b"c:\\private\\axiom\\config.json");
         let expected = hex::encode(h.finalize())[..16].to_ascii_uppercase();
         assert_eq!(id, expected);
+    }
+
+    #[test]
+    fn backend_stop_target_is_not_passed_as_a_script_argument() {
+        let source = include_str!("backend.rs");
+        let marker = "let ps_script =";
+        let start = source.find(marker).expect("stop script marker");
+        let end = source[start..]
+            .find("if let Err(err)")
+            .expect("shell invocation");
+        let section = &source[start..start + end];
+        assert!(section.contains("AXIOM_STOP_SERVER"));
+        assert!(section.contains(".env(\"AXIOM_STOP_SERVER\", &target)"));
+        assert!(!section.contains("&target])"));
     }
 
     #[test]
