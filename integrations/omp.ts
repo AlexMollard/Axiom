@@ -12,8 +12,10 @@ export default function (pi: ExtensionAPI) {
   const text = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: {} });
   const failure = (error: unknown) => { throw new Error(`Axiom: ${error instanceof Error ? error.message : String(error)}`); };
 
+  // omp hides extension tools as on-demand bash commands unless they are `essential`, and models then rarely
+  // search; search and read stay top-level, the rarer tools stay on demand to keep every request small.
   pi.registerTool({
-    name: 'shared_memory_search', label: 'Search shared memory', approval: 'read',
+    name: 'shared_memory_search', label: 'Search shared memory', approval: 'read', loadMode: 'essential',
     description: 'Search global and current-project memory with source revisions and local semantic matches when configured. Cold model loading may take tens of seconds. Optional mode is hybrid (default) or lexical (no inference); inspect semantic status for degraded retrieval.',
     parameters: Type.Object({query: Type.String(), mode: Type.Optional(Type.String())}),
     async execute(_id, args, _signal, _update, ctx) {
@@ -21,7 +23,7 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: 'shared_memory_read', label: 'Read shared memory', approval: 'read',
+    name: 'shared_memory_read', label: 'Read shared memory', approval: 'read', loadMode: 'essential',
     description: 'Read a shared-memory Markdown note and its revision.',
     parameters: Type.Object({ path: Type.String() }),
     async execute(_id, args) {
