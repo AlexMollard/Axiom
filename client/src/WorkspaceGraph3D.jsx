@@ -19,8 +19,12 @@ const RING = 3.4;
 const LINK = '#6b6b69', LINK_ON = '#f0efec', LINK_OFF = '#3a3a39';
 // Orbs: trail length in frames, ms of quiet before fading, fade ms, and the most queued visits.
 const TRAIL = 24, ORB_IDLE = 15000, ORB_FADE = 3000, ORB_QUEUE = 24;
-// How many hubs get labels, label height as a share of the view, and the workspace pull strength.
-const HUB_LABELS = 8, LABEL_HEIGHT = 0.045, CLUSTER_PULL = 0.08;
+// How many hubs get labels, the smallest on-screen hub diameter (px) that keeps its label, and the workspace pull strength.
+const HUB_LABELS = 8, LABEL_MIN_PX = 10, CLUSTER_PULL = 0.08;
+// Notes repel only within this range (3 link lengths), so distant notes do not inflate the cloud.
+const CHARGE_RANGE = 90;
+// The 90th-percentile cloud radius at which notes have their base size; bigger or smaller layouts scale notes to match.
+const SCALE_RADIUS = 140;
 // The render loop pauses this long after the last change to the picture (longer than any camera tween).
 const SETTLE = 1000;
 // Harness beams: the most shown at once, spark travel ms, fade ms after the last touch, and how fast light flows.
@@ -76,29 +80,35 @@ function ribbonTexture(flow) {
   return map;
 }
 
-// A canvas-texture name tag that keeps a readable on-screen size at any zoom and draws over spheres.
-function labelSprite(title) {
-  const text = title.length > 28 ? `${title.slice(0, 27)}…` : title;
-  const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d'), font = '600 32px "Manrope Variable", sans-serif';
+// A canvas-texture name tag that keeps a fixed on-screen size (`px`, in CSS pixels) at any zoom and draws over
+// spheres. The canvas is drawn at twice that size for sharpness; sizeLabel() fits the sprite to the view.
+function labelSprite(title, { px = 12.5, weight = 500, color = '#c4c3bf' } = {}) {
+  const text = title.length > 24 ? `${title.slice(0, 23)}…` : title;
+  const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d'), font = `${weight} ${px * 2}px "Manrope Variable", sans-serif`;
   ctx.font = font;
-  canvas.width = Math.ceil(ctx.measureText(text).width) + 16;
-  canvas.height = 44;
+  canvas.width = Math.ceil(ctx.measureText(text).width) + 12;
+  canvas.height = Math.ceil(px * 2.9);
   ctx.font = font; // resizing the canvas resets its context state
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
-  ctx.lineWidth = 6;
+  ctx.lineWidth = px * 0.4;
   ctx.strokeStyle = '#171717';
-  ctx.strokeText(text, 8, 22);
-  ctx.fillStyle = '#f0f0ef';
-  ctx.fillText(text, 8, 22);
+  ctx.strokeText(text, 6, canvas.height / 2);
+  ctx.fillStyle = color;
+  ctx.fillText(text, 6, canvas.height / 2);
   const map = new CanvasTexture(canvas);
   map.colorSpace = SRGBColorSpace;
   const sprite = new Sprite(new SpriteMaterial({ map, sizeAttenuation: false, depthTest: false, transparent: true }));
-  sprite.scale.set((LABEL_HEIGHT * canvas.width) / canvas.height, LABEL_HEIGHT, 1);
   sprite.center.set(0.5, 0); // sits above its node
   sprite.renderOrder = 1;
   sprite.raycast = () => {};
   return sprite;
+}
+// Without size attenuation a sprite's height on screen is scale.y / tanV of the view height; this makes it the
+// canvas's height / 2 CSS pixels on a view `viewHeight` CSS pixels tall.
+function sizeLabel(sprite, viewHeight, tanV) {
+  const { width, height } = sprite.material.map.image, y = (height * tanV) / (viewHeight || 1);
+  sprite.scale.set((y * width) / height, y, 1);
 }
 
 export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit }) {
@@ -160,7 +170,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     // when it drops a node; that only frees GPU copies, which three re-uploads on the next draw.
     const unitSphere = new SphereGeometry(1, 16, 12);
     const nodeObject = node => {
-      const radius = 2 + Math.sqrt(node.degree || 0);
+      const radius = 2 + Math.sqrt(Math.min(node.degree || 0, 40)); // capped, so one huge hub does not swamp the view
       const sphere = new Mesh(unitSphere, glassOf(node.ws, 0));
       sphere.scale.setScalar(radius);
       const group = new Group();
@@ -192,6 +202,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       .linkColor(linkColor)
       .linkOpacity(0.6) // no linkWidth: 1px lines instead of a cylinder mesh per link
       .onBackgroundClick(() => latest.current.onSelect(null));
+    fg.d3Force('charge').distanceMax(CHARGE_RANGE);
     fg.renderer().setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     // A key light from just above and left of the camera (the soft highlight) and a dim fill from the
     // opposite side, so spheres always read as round.
@@ -209,30 +220,41 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const harnessShape = new IcosahedronGeometry(1, 0);
     const harnesses = new Map(Object.entries(AGENT_COLORS).map(([source, hex]) => {
       const color = new Color(hex);
-      const core = new Mesh(harnessShape, new MeshLambertMaterial({ color, emissive: color.clone().multiplyScalar(0.5) }));
-      core.scale.setScalar(9);
-      const label = labelSprite(source);
-      label.position.y = 12;
+      const core = new Mesh(harnessShape, new MeshLambertMaterial({ color, emissive: color.clone().multiplyScalar(0.7) }));
+      const label = labelSprite(source, { px: 14, weight: 600, color: hex });
       const group = new Group();
       group.add(core, label);
       group.visible = false;
       fg.scene().add(group);
       return [source, { source, group, core, label, count: 0 }];
     }));
-    let cloud = null; // { x, y, z, radius } of the shown notes, plus the harness ring when there is one
+    let cloud = null; // { x, y, z, rx, ry, deep }: centre and half-extents (across, up, depth) of the notes and the harness ring
+    let nodeScale = 1; // notes, harnesses and orbs grow with the layout, so they keep their size on screen at the fitted zoom
+    const HARNESS_SIZE = 9;
     const placeHarnesses = () => {
       const notes = data.nodes.filter(node => node.x !== undefined && used(node));
       if (!notes.length) return;
-      const x = notes.reduce((sum, node) => sum + node.x, 0) / notes.length, y = notes.reduce((sum, node) => sum + node.y, 0) / notes.length;
-      const z = notes.reduce((sum, node) => sum + (node.z || 0), 0) / notes.length;
-      const radius = Math.max(...notes.map(node => Math.hypot(node.x - x, node.y - y, (node.z || 0) - z) + node.view.size));
-      const shownHarnesses = [...harnesses.values()].filter(harness => harness.count > 0), ring = radius * 1.2 + 30;
+      // Percentiles, not extremes, so a few far isolates neither push the ring out nor shrink the fit.
+      const quantile = (values, q) => values.sort((a, b) => a - b)[Math.floor(q * (values.length - 1))];
+      const span = (axis, q) => { const values = notes.map(node => node[axis] || 0), lo = quantile(values, q), hi = quantile(values, 1 - q); return [(lo + hi) / 2, (hi - lo) / 2]; };
+      // The camera looks down z, so the 5–95% box across (x) and up (y) the view centres and shapes the ring.
+      const [x, across] = span('x', 0.05), [y, up] = span('y', 0.05), z = notes.reduce((sum, node) => sum + (node.z || 0), 0) / notes.length;
+      const [, wide] = span('x', 0.02), [, tall] = span('y', 0.02), [, deep] = span('z', 0.02); // the fit keeps all but the farthest 2% in view
+      const radius = quantile(notes.map(node => Math.hypot(node.x - x, node.y - y, (node.z || 0) - z)), 0.9) || SCALE_RADIUS / 2;
+      const scale = Math.min(4, Math.max(0.5, radius / SCALE_RADIUS));
+      if (Math.abs(scale - nodeScale) > 0.03 * nodeScale) { nodeScale = scale; paint(); }
+      // An ellipse just outside the notes, past 1.25 × the 5–95% box and the 2–98% box. It lies in the cloud's front
+      // plane: perspective spreads nearer notes outward, and nothing but rare outliers is nearer than that plane.
+      const shownHarnesses = [...harnesses.values()].filter(harness => harness.count > 0), rx = Math.max(across * 1.25, wide * 1.05) || 1, ry = Math.max(up * 1.25, tall * 1.05) || 1;
       shownHarnesses.forEach((harness, i) => {
         const angle = Math.PI / 2 + (2 * Math.PI * i) / shownHarnesses.length; // evenly spaced, first at the top
-        harness.group.position.set(x + ring * Math.cos(angle), y + ring * Math.sin(angle), z);
+        harness.group.position.set(x + rx * Math.cos(angle), y + ry * Math.sin(angle), z + deep);
+        harness.core.scale.setScalar(HARNESS_SIZE * nodeScale);
+        harness.label.position.y = (HARNESS_SIZE + 3) * nodeScale;
       });
       for (const harness of harnesses.values()) harness.group.visible = harness.count > 0;
-      cloud = { x, y, z, radius: shownHarnesses.length ? ring + 20 : radius };
+      const pad = shownHarnesses.length ? (HARNESS_SIZE + 3) * nodeScale : 0;
+      cloud = { x, y, z, deep, rx: Math.max(wide, shownHarnesses.length ? rx + pad : 0) || 1, ry: Math.max(tall, shownHarnesses.length ? ry + pad : 0) || 1 };
       wake();
     };
     // shortcut: the log keeps seven days, so the 30-day window counts seven days of touches; read daily counts per source if that matters.
@@ -242,12 +264,20 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       for (const event of events) if (event.at >= from && harnesses.has(event.source)) harnesses.get(event.source).count++;
       placeHarnesses();
     };
-    // Frame the notes and the harness ring (zoomToFit only knows the notes). The ring lies across the camera's view;
-    // the top third stays clear for the controls and key, and a tenth at the bottom for the timeline.
+    // Frame the notes and the harness ring (zoomToFit only knows the notes). The ring lies across the camera's view.
+    let userMoved = false; // the user has turned or zoomed the camera since the last automatic fit or fly-to
     const fitAll = () => {
+      userMoved = false;
       if (!cloud) return fg.zoomToFit(reduced ? 0 : 400, 40);
+      // Fit into the band between the overlays: the controls and key on top, the timeline at the bottom.
+      const box = mount.getBoundingClientRect(), overlay = selector => mount.parentElement.querySelector(selector)?.getBoundingClientRect();
+      const top = Math.min(0.6, Math.max(0, ((overlay('.graph-3d-top')?.bottom ?? box.top) - box.top + 8) / (box.height || 1)));
+      const bottom = Math.min(0.3, Math.max(0, (box.bottom - (overlay('.graph-3d-timeline')?.top ?? box.bottom) + 8) / (box.height || 1)));
       const camera = fg.camera(), tanV = Math.tan((camera.fov * Math.PI) / 360), tanH = tanV * camera.aspect;
-      const dist = Math.max((2 * cloud.radius) / 1.133 / tanV, cloud.radius / tanH), y = cloud.y + cloud.radius - (dist * tanV) / 3;
+      // Room for the top harness's label too: its height as a share of the view.
+      const label = harnesses.get('claude').label.material.map.image.height / 2 / (box.height || 1), band = 1 - top - label - bottom;
+      // Framed at the cloud's front plane, where the harness ring lies and nearer notes spread furthest on screen.
+      const front = Math.max(cloud.ry / band / tanV, cloud.rx / tanH), dist = front + cloud.deep, y = cloud.y + (top + label + band / 2 - 0.5) * 2 * front * tanV;
       fg.cameraPosition({ x: cloud.x, y, z: cloud.z + dist }, { x: cloud.x, y, z: cloud.z }, reduced ? 0 : 400);
     };
     // Harness tooltips: the library only raycasts its own nodes, so these use the canvas's native title.
@@ -370,7 +400,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       beamRibbons.end();
       for (const harness of harnesses.values()) {
         const flash = reduced ? 0 : Math.max(0, 1 - (now - (harness.flash || 0)) / 400); // the harness end flashes as a spark leaves
-        harness.core.scale.setScalar(9 * (1 + 0.4 * flash));
+        harness.core.scale.setScalar(HARNESS_SIZE * nodeScale * (1 + 0.4 * flash));
       }
       beamsShown = beams.size > 0;
       return beamsShown;
@@ -427,12 +457,12 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const lit = (!ws || node.ws === ws) && (!query || node._search.includes(query));
         // Log scale, so one hot note does not flatten everything else to the minimum size.
         const warmth = hottest ? Math.log1p(heat.get(node.path) || 0) / hottest : 0;
-        const size = node.view.size = node.view.radius * (1 + 0.9 * warmth);
+        const size = node.view.size = node.view.radius * nodeScale * (1 + 0.9 * warmth);
         sphere.scale.setScalar(size);
         sphere.material = glassOf(node.ws, !lit ? 'dim' : node.path === pick ? 'pick' : Math.round(4 * warmth));
         mark.visible = node.path === pick; // a white ring outside the agent ring
         mark.scale.setScalar(size * RING * 1.3);
-        if (label) { label.position.y = size + 3; label.material.opacity = lit ? 1 : 0.2; }
+        if (label) { label.position.y = size + 3 * nodeScale; label.material.opacity = lit ? 1 : 0.2; }
         const act = glows.get(node.path);
         const age = act ? 1 - (at - act.at) / (7 * DAY) : 0; // the ring fades over a week
         agent.visible = age > 0 && lit;
@@ -463,7 +493,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const ORB_SIZE = 4.5;
     const makeOrb = source => {
       const body = new Mesh(harnessShape, harnesses.get(source).core.material);
-      body.scale.setScalar(ORB_SIZE);
+      body.scale.setScalar(ORB_SIZE * nodeScale);
       body.raycast = () => {};
       fg.scene().add(body);
       return { body, color: new Color(AGENT_COLORS[source]), history: [], queue: [], beamed: new Set(), leg: null, pos: null, idleSince: 0 };
@@ -489,7 +519,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const quiet = orb.leg || orb.queue.length ? 0 : now - orb.idleSince;
       const opacity = Math.max(0, Math.min(1, 1 - (quiet - ORB_IDLE) / ORB_FADE));
       orb.body.position.set(orb.pos.x, orb.pos.y, orb.pos.z);
-      orb.body.scale.setScalar(ORB_SIZE * opacity); // shrinks away: the material is shared with the harness
+      orb.body.scale.setScalar(ORB_SIZE * nodeScale * opacity); // shrinks away: the material is shared with the harness
       orb.body.visible = opacity > 0;
       // The trail: a fading streak through the last frames' positions, newest first; it shrinks into a resting orb.
       orb.history.unshift(orb.leg ? new Vector3(orb.pos.x, orb.pos.y, orb.pos.z) : null);
@@ -497,7 +527,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const end = orb.history.indexOf(null), length = end === -1 ? orb.history.length : end;
       if (!reduced && length > 1) {
         streakPts.forEach((p, i) => p.copy(orb.history[Math.min(length - 1, STREAK_POINTS - 1 - i)])); // oldest first
-        streaks.add(streakPts, orb.color, t => [2.4 * t, 0.8 * t * opacity]);
+        streaks.add(streakPts, orb.color, t => [2.4 * nodeScale * t, 0.8 * t * opacity]);
       }
       return opacity > 0;
     };
@@ -644,32 +674,37 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     paint();
     let fitted = false;
     fg.onEngineStop(() => {
+      placeHarnesses(); // the settled layout decides the ring and the node scale
       cullLabels(); // also runs after a visibility change, which brings back labelled nodes
-      placeHarnesses(); // the settled layout decides the ring
       if (!fitted) { fitted = true; fitAll(); }
       wake(); // render the settled frame (and the zoom tween)
     });
-    let flyingUntil = 0, followed = null;
+    let flyingUntil = 0, followed = null, ticks = 0;
     flyRef.current = path => {
       const node = byPath.get(path);
       if (!node || node.x === undefined) return;
       const dist = Math.max(90, node.view.size * 10), ratio = 1 + dist / Math.hypot(node.x, node.y, node.z || 1); // keeps a big note's rings in view
       flyingUntil = performance.now() + (reduced ? 0 : 700);
+      userMoved = false;
       fg.cameraPosition({ x: node.x * ratio, y: node.y * ratio, z: (node.z || 0) * ratio }, node, reduced ? 0 : 700);
       wake();
     };
-    // Labels keep a fixed screen size, so hide any that would overlap a bigger hub's label. Runs on
-    // layout ticks and camera moves only.
+    // Labels keep a fixed screen size, so hide any that would overlap a bigger hub's label, and any whose hub is too
+    // small on screen to be worth naming. Runs on layout ticks, camera moves and resizes only.
     const point = new Vector3();
     const cullLabels = () => {
-      const camera = fg.camera(), placed = [], tall = LABEL_HEIGHT * camera.projectionMatrix.elements[5];
+      const camera = fg.camera(), placed = [], height = mount.clientHeight, tanV = Math.tan((camera.fov * Math.PI) / 360);
+      for (const { label } of harnesses.values()) sizeLabel(label, height, tanV);
       for (const node of hubList) {
         const label = node.view?.label;
         if (!label || node.x === undefined) continue;
-        point.set(node.x, node.y + node.view.size + 3, node.z || 0).project(camera);
-        const wide = (tall * label.scale.x) / label.scale.y / camera.aspect;
+        sizeLabel(label, height, tanV);
+        point.set(node.x, node.y + node.view.size + 3 * nodeScale, node.z || 0);
+        const shown = (node.view.size * height) / (point.distanceTo(camera.position) * tanV) >= LABEL_MIN_PX;
+        point.project(camera);
+        const tall = label.scale.y / tanV, wide = (tall * label.scale.x) / label.scale.y / camera.aspect;
         const box = { left: point.x - wide / 2, right: point.x + wide / 2, bottom: point.y, top: point.y + tall };
-        label.visible = point.z < 1 && !placed.some(other => box.left < other.right && box.right > other.left && box.bottom < other.top && box.top > other.bottom);
+        label.visible = shown && point.z < 1 && !placed.some(other => box.left < other.right && box.right > other.left && box.bottom < other.top && box.top > other.bottom);
         if (label.visible) placed.push(box);
       }
     };
@@ -677,13 +712,15 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     fg.controls().addEventListener('change', onCamera);
     // The controls only apply input inside the render loop, so the first press or wheel must restart it;
     // pointer moves also drive hover tooltips, and a click needs one frame to find the node under it.
-    fg.controls().addEventListener('start', wake);
+    const onStart = () => { userMoved = true; wake(); };
+    fg.controls().addEventListener('start', onStart);
     const pointerEvents = ['pointermove', 'pointerdown', 'wheel'];
     for (const type of pointerEvents) mount.addEventListener(type, wake, { passive: true });
     // Follow: while the layout moves the selected note, move the camera with it. Engine ticks stop
     // when the layout settles, so this adds no loop of its own.
     fg.onEngineTick(() => {
       engineAt = performance.now();
+      if (++ticks % 20 === 0) placeHarnesses(); // notes grow with the cloud as it spreads, instead of jumping at the end
       cullLabels();
       const node = latest.current.follow ? byPath.get(latest.current.selected) : null;
       if (!node || node.x === undefined || performance.now() < flyingUntil) { followed = null; return; }
@@ -694,9 +731,20 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       followed = { x: node.x, y: node.y, z: node.z || 0 };
     });
 
+    // A resize (window, side panel, split) re-places the harnesses, and refits unless the user has moved the camera.
+    let refit = 0;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      if (width && height) { fg.width(width).height(height); wake(); }
+      if (!width || !height) return;
+      fg.width(width).height(height);
+      wake();
+      clearTimeout(refit);
+      refit = setTimeout(() => {
+        if (disposed || !fitted) return;
+        placeHarnesses();
+        if (!userMoved) fitAll();
+        cullLabels();
+      }, 150);
     });
     observer.observe(mount);
 
@@ -704,12 +752,13 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       disposed = true;
       cancelAnimationFrame(frame);
       observer.disconnect();
+      clearTimeout(refit);
       unsubscribe();
       sceneRef.current = flyRef.current = null;
       disposeOrbs(); // added to the scene directly, so _destructor does not free them
       disposeHarnesses();
       fg.controls().removeEventListener('change', onCamera);
-      fg.controls().removeEventListener('start', wake);
+      fg.controls().removeEventListener('start', onStart);
       for (const type of pointerEvents) mount.removeEventListener(type, wake);
       const renderer = fg.renderer();
       fg._destructor();
