@@ -1,0 +1,200 @@
+import React, { useEffect, useMemo, useRef } from 'react';
+import ForceGraph3D from '3d-force-graph';
+import { CanvasTexture, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, SpriteMaterial, AdditiveBlending } from 'three';
+import { subscribeVaultEvents } from './live-sync.mjs';
+import { savedHere } from './desktop-bridge.mjs';
+
+const DAY = 86400000;
+// One colour per usage source; every MCP client reports as `mcp`. Writes carry no source.
+export const AGENT_COLORS = { claude: '#dd8f68', omp: '#8aa3ab', cli: '#97b18d', copilot: '#a992b3', mcp: '#c9a87c' };
+const WRITE_COLOR = '#f0f0ef';
+// Search results are a softer, wider, slower pulse than reads and writes.
+const PULSES = { read: [1600, 1.8, 0.9], context: [1600, 1.8, 0.9], write: [1600, 1.8, 0.9], excerpt: [2600, 3.5, 0.45] };
+const escapeHtml = text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
+
+function haloTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.35, 'rgba(255,255,255,0.35)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 64, 64);
+  return new CanvasTexture(canvas);
+}
+
+export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit }) {
+  const mountRef = useRef(null);
+  const latest = useRef({});
+  const paintRef = useRef(null);
+  const flyRef = useRef(null);
+  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit };
+
+  // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
+  const data = useMemo(() => ({
+    nodes: graph.nodes.map(({ path, title, degree, workspaceId, project: ws, external, _search }) => ({ path, title, degree, ws: workspaceId || ws || 'global', external, _search })),
+    links: graph.edges.map(edge => ({ source: edge.source.path ?? edge.source, target: edge.target.path ?? edge.target })),
+  }), [graph]);
+
+  useEffect(() => {
+    const mount = mountRef.current;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const texture = haloTexture();
+    const base = new Color('#8a8a88'), picked = new Color('#f3b896');
+    const activity = new Map(); // path -> { at, source, kind }
+    const pulses = new Map(); // path -> { start, kind, color }
+    const byPath = new Map();
+    let frame = 0, disposed = false;
+
+    const halo = () => {
+      const sprite = new Sprite(new SpriteMaterial({ map: texture, blending: AdditiveBlending, depthWrite: false, transparent: true, opacity: 0 }));
+      sprite.visible = false;
+      sprite.raycast = () => {}; // halos must not steal hover/click from the node
+      return sprite;
+    };
+    const nodeObject = node => {
+      const radius = 2 + Math.sqrt(node.degree || 0);
+      const sphere = new Mesh(new SphereGeometry(radius, 12, 12), new MeshBasicMaterial({ color: base, transparent: true }));
+      const group = new Group();
+      group.add(sphere, halo(), halo());
+      node.view = { radius, sphere, glow: group.children[1], pulse: group.children[2] };
+      byPath.set(node.path, node);
+      return group;
+    };
+
+    const fg = ForceGraph3D({ rendererConfig: { alpha: true, antialias: true } })(mount)
+      .backgroundColor('rgba(0,0,0,0)')
+      .showNavInfo(false)
+      .nodeId('path')
+      .nodeThreeObject(nodeObject)
+      .nodeLabel(node => {
+        const act = activity.get(node.path);
+        return `${escapeHtml(node.title)}${act ? ` · ${act.source} ${act.kind} ${ago(Date.now() - act.at)}` : ''}`;
+      })
+      .linkColor(() => '#dd8f68')
+      .linkOpacity(0.3)
+      .linkWidth(0.4)
+      .onBackgroundClick(() => latest.current.onSelect(null));
+
+    let lastClick = { path: null, at: 0 };
+    fg.onNodeClick((node, event) => {
+      const { onSelect: select, onOpenNote: open, onOpenSplit: split } = latest.current;
+      if (event.altKey && split) return split({ kind: 'note', path: node.path });
+      if (event.ctrlKey || event.metaKey || (lastClick.path === node.path && event.timeStamp - lastClick.at < 400)) return open(node.path);
+      lastClick = { path: node.path, at: event.timeStamp };
+      select(node.path);
+    });
+
+    const colorOf = act => act.kind === 'write' ? WRITE_COLOR : AGENT_COLORS[act.source] || WRITE_COLOR;
+    const paint = () => {
+      const { selected: pick, spotlight: ws, term: query } = latest.current;
+      for (const node of data.nodes) {
+        const { sphere, glow } = node.view || {};
+        if (!sphere) continue;
+        const lit = (!ws || node.ws === ws) && (!query || node._search.includes(query));
+        sphere.material.color.copy(node.path === pick ? picked : base);
+        sphere.material.opacity = lit ? 1 : 0.15;
+        const act = activity.get(node.path);
+        const age = act ? 1 - (Date.now() - act.at) / (7 * DAY) : 0; // recency glow fades over a week
+        glow.visible = age > 0 && lit;
+        if (glow.visible) {
+          glow.material.color.set(colorOf(act));
+          glow.material.opacity = 0.2 + 0.6 * age;
+          glow.scale.setScalar(node.view.radius * 7);
+        }
+      }
+    };
+    paintRef.current = paint;
+
+    const tick = now => {
+      frame = 0;
+      for (const [path, p] of pulses) {
+        const view = byPath.get(path)?.view;
+        const [duration, spread, strength] = PULSES[p.kind];
+        const t = (now - p.start) / duration;
+        if (!view || t >= 1) { if (view) view.pulse.visible = false; pulses.delete(path); continue; }
+        view.pulse.visible = true;
+        view.pulse.material.color.set(p.color);
+        // Reduced motion: a steady highlight instead of an expanding, fading ring.
+        view.pulse.scale.setScalar(view.radius * (reduced ? 9 : 7 * (1 + (spread - 1) * t)));
+        view.pulse.material.opacity = reduced ? strength : strength * (1 - t);
+      }
+      if (pulses.size && !disposed) frame = requestAnimationFrame(tick);
+    };
+    const pulse = (path, kind, color) => {
+      if (!byPath.has(path)) return;
+      pulses.set(path, { start: performance.now(), kind, color });
+      if (!frame) frame = requestAnimationFrame(tick);
+    };
+
+    const absorb = (body, live) => {
+      if (disposed || !body?.healthy) return;
+      for (const item of body.activity) {
+        const act = { at: Date.parse(item.at), source: item.source, kind: item.kind };
+        activity.set(item.path, act);
+        if (live) pulse(item.path, act.kind, colorOf(act));
+      }
+      since = body.activity.at(-1)?.at || since;
+      paint();
+    };
+    const fetchActivity = () => fetch(`/api/activity?since=${encodeURIComponent(since)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    let since = new Date(Date.now() - 7 * DAY).toISOString();
+    // Serialised so an SSE event during the first load cannot reorder or duplicate results.
+    let chain = fetchActivity().then(body => absorb(body, false));
+    const unsubscribe = subscribeVaultEvents({
+      onUsage: () => { chain = chain.then(fetchActivity).then(body => absorb(body, true)); },
+      onCatalog: payload => { for (const path of payload?.changedPaths || []) if (!savedHere(path)) pulse(path, 'write', WRITE_COLOR); },
+    });
+
+    fg.graphData(data);
+    paint();
+    let fitted = false;
+    fg.onEngineStop(() => { if (!fitted) { fitted = true; fg.zoomToFit(reduced ? 0 : 400, 40); } });
+    flyRef.current = path => {
+      const node = byPath.get(path);
+      if (!node || node.x === undefined) return;
+      const dist = 90, ratio = 1 + dist / Math.hypot(node.x, node.y, node.z || 1);
+      fg.cameraPosition({ x: node.x * ratio, y: node.y * ratio, z: (node.z || 0) * ratio }, node, reduced ? 0 : 700);
+    };
+
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width && height) fg.width(width).height(height);
+    });
+    observer.observe(mount);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      unsubscribe();
+      paintRef.current = flyRef.current = null;
+      const renderer = fg.renderer();
+      fg._destructor();
+      renderer.forceContextLoss();
+      texture.dispose();
+      mount.replaceChildren();
+    };
+  }, [data]);
+
+  useEffect(() => { paintRef.current?.(); }, [selected, spotlight, term]);
+  useEffect(() => { if (selected) flyRef.current?.(selected); }, [selected]);
+
+  const onKeyDown = event => {
+    if (event.key === 'Enter' && selected) { event.preventDefault(); onOpenNote(selected); }
+  };
+
+  return (
+    <div className="graph-3d" tabIndex={0} role="group" aria-label="3D knowledge graph. Drag to orbit, scroll to zoom. Use the note list below for keyboard selection, Enter opens the selected note." onKeyDown={onKeyDown}>
+      <div className="graph-3d-mount" ref={mountRef} />
+      <ul className="graph-3d-legend" aria-label="Agent colours">
+        {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
+          <li key={name}><span className="graph-legend-dot" style={{ backgroundColor: color }} />{name === 'write' ? 'external write' : name}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}

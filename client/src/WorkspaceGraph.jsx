@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createGraphSimulation } from './graph-physics.mjs';
 import { ZoomIn, ZoomOut, Maximize, Search, ExternalLink, Columns2 } from 'lucide-react';
 import OpenInMenu from './OpenInMenu.jsx';
 import './Graph.css';
+
+const WorkspaceGraph3D = lazy(() => import('./WorkspaceGraph3D.jsx'));
 
 const clamp = value => Math.max(0.12, Math.min(5, value));
 const noteUrl = path => '/?note=' + encodeURIComponent(path);
@@ -65,6 +67,7 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
   const [settled, setSettled] = useState(null);
   const [listOpen, setListOpen] = useState(false);
   const [visible, setVisible] = useState(48);
+  const [mode3d, setMode3d] = useState(false);
 
   const canvasRef = useRef(null);
   const gestures = useRef(new Map());
@@ -619,9 +622,15 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
               <input type="checkbox" checked={highlightUnreviewed} onChange={event => setHighlightUnreviewed(event.target.checked)} /> Unreviewed only
             </label>
             <div className="graph-controls">
-              <button type="button" onClick={() => zoomAt(1.3, size.width / 2, size.height / 2)} aria-label="Zoom in"><ZoomIn size={18} /></button>
-              <button type="button" onClick={() => zoomAt(1 / 1.3, size.width / 2, size.height / 2)} aria-label="Zoom out"><ZoomOut size={18} /></button>
-              <button type="button" onClick={fit} aria-label="Fit graph"><Maximize size={18} /></button>
+              <div className="graph-mode" role="group" aria-label="Graph view">
+                <button type="button" aria-pressed={!mode3d} onClick={() => setMode3d(false)}>2D</button>
+                <button type="button" aria-pressed={mode3d} onClick={() => setMode3d(true)}>3D</button>
+              </div>
+              {!mode3d && <>
+                <button type="button" onClick={() => zoomAt(1.3, size.width / 2, size.height / 2)} aria-label="Zoom in"><ZoomIn size={18} /></button>
+                <button type="button" onClick={() => zoomAt(1 / 1.3, size.width / 2, size.height / 2)} aria-label="Zoom out"><ZoomOut size={18} /></button>
+                <button type="button" onClick={fit} aria-label="Fit graph"><Maximize size={18} /></button>
+              </>}
             </div>
           </div>
           <p className="graph-summary">
@@ -648,8 +657,23 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
             <p className="graph-empty">No visible notes. Change the filters or add notes to this workspace.</p>
           ) : (
             <div className="graph-main">
+              {mode3d && (
+                <Suspense fallback={<p role="status">Loading 3D view…</p>}>
+                  <WorkspaceGraph3D
+                    graph={graph}
+                    selected={selected}
+                    spotlight={spotlightWorkspace}
+                    term={query.trim().toLowerCase()}
+                    onSelect={setSelected}
+                    onOpenNote={onOpenNote}
+                    onOpenSplit={onOpenSplit}
+                  />
+                </Suspense>
+              )}
+              {/* Hidden, not unmounted, so the 2D canvas keeps its listeners and view while 3D is shown. */}
               <canvas
                 ref={canvasRef}
+                style={mode3d ? { display: 'none' } : undefined}
                 className="graph-canvas"
                 tabIndex="0"
                 aria-label="Knowledge graph canvas. Drag to pan, scroll to zoom, arrow keys to pan, plus or minus to zoom. Use the note list below for keyboard selection."

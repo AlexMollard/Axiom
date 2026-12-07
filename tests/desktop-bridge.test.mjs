@@ -2,6 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderLocalMarkdown, isSafeHref } from '../client/src/markdown-preview.mjs';
 import { closeTab, createTab, nextTabId, openTab, routeTitle, setTabDirty } from '../client/src/tabs-state.mjs';
+import { apiMutate, savedHere } from '../client/src/desktop-bridge.mjs';
+
+test('note saves from this window are marked so live views can skip their own changes', async t => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  globalThis.fetch = async url => new Response(JSON.stringify(url === '/api/editor-session' ? { token: 't' } : { ok: true }), { status: 200 });
+  await apiMutate('/api/note', { method: 'PUT', body: { path: 'Agents/Saved.md', content: 'x', expectedRevision: 'new' } });
+  await apiMutate('/api/note-review', { method: 'PUT', body: { path: 'Agents/Reviewed.md', decision: 'reviewed' } });
+  assert.equal(savedHere('Agents/Saved.md'), true);
+  assert.equal(savedHere('Agents/Saved.md', 0), false);
+  assert.equal(savedHere('Agents/Reviewed.md'), false);
+  assert.equal(savedHere('Agents/Other.md'), false);
+});
 
 test('renderLocalMarkdown resolves wikilinks, relative links, heading ids, and strips XSS', () => {
   const notes = [

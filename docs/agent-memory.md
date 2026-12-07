@@ -85,6 +85,10 @@ The editor debounces local draft storage and flushes on navigation or page exit 
 
 Usage records supported deliveries by note path: CLI, MCP, omp, Claude and Copilot reads, excerpts and context. A receipt says what was delivered, not whether an agent understood or used it, nor that a model is currently connected. MCP clients are labeled from the identity supplied during protocol initialization when Axiom recognizes the client; unknown MCP and all CLI callers remain unidentified because they cannot be independently verified. It does not cover arbitrary direct file reads or every possible integration path. Missing or quiet history is not evidence that a note is safe to delete, and Axiom does not automatically delete notes.
 
+### 3D graph activity
+
+The Graph view has a 2D/3D switch. In 3D, notes glow in the colour of the agent that last read, searched or received them in the past seven days, and pulse live as new receipts arrive (a wider, softer pulse for search results). Changes made outside this window, such as agent writes or edits in Obsidian, pulse in a neutral colour with no agent attached; saves from this window's own editor do not pulse. The data is the usage receipts above, read from `GET /api/activity?since=<ISO time>`, so it only shows activity routed through Axiom (CLI, MCP, hooks); an agent that edits or reads the vault files directly does not appear. All MCP clients share one colour.
+
 ## Clean up notes
 
 Open **Clean up** from the dashboard, library navigation, command palette or Memory health. Choose a workspace or scan the whole vault, then inspect the category tabs:

@@ -179,7 +179,13 @@ export async function fetchCsrfToken(forceRefresh = false) {
   return cachedCsrfToken;
 }
 
+// Notes this window saved, so live views can tell its own saves from agent or external changes.
+const ownSaves = new Map();
+export const savedHere = (path, withinMs = 5000) => Date.now() - (ownSaves.get(path) ?? -Infinity) < withinMs;
+
 export async function apiMutate(url, { method = 'POST', body, signal } = {}) {
+  // Marked before sending: the vault watcher's event can arrive before this response.
+  if (url === '/api/note' && typeof body?.path === 'string') ownSaves.set(body.path, Date.now());
   let token = await fetchCsrfToken(false);
   const execute = async csrfToken => {
     const response = await fetch(url, {

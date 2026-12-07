@@ -156,3 +156,19 @@ export async function getNoteUsage(config, notes, options = {}) {
   if (targetPath !== null) return {tracking, note: targetNote ? formatNote(targetNote) : null};
   return {tracking, notes: notes.map(formatNote)};
 }
+// Feed for the 3D graph: notes used after `since`, with the kind that set last_used. Opened
+// read-only and without failed(): a polled read must not take a write lock or record a tracking gap.
+export async function getActivity(config, since, options = {}) {
+  const now = nowOf(options), floor = now.getTime() - constants.retentionDays * DAY;
+  const from = new Date(Math.max(Date.parse(since) || 0, floor));
+  const file = statePath(config);
+  if (!existsSync(file)) return {healthy: true, reason: null, now: iso(now), activity: []};
+  let db;
+  try {
+    db = globalThis.Bun ? new (await import('bun:sqlite')).Database(file, {readonly: true}) : new (await import('node:sqlite')).DatabaseSync(file, {readOnly: true});
+    db.exec('PRAGMA busy_timeout=10000');
+    const rows = db.prepare('SELECT path, last_used, last_source, last_read, last_context FROM notes WHERE last_used > ? ORDER BY last_used LIMIT 2000').all(iso(from));
+    const activity = rows.map(row => ({path: row.path, at: row.last_used, source: row.last_source, kind: row.last_read === row.last_used ? 'read' : row.last_context === row.last_used ? 'context' : 'excerpt'}));
+    return {healthy: true, reason: null, now: iso(now), activity};
+  } catch (error) { return {healthy: false, reason: `Usage activity unavailable: ${error.message}`, now: iso(now), activity: []}; } finally { db?.close(); }
+}
