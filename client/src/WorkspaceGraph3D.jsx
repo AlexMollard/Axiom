@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
 import { AdditiveBlending, CanvasTexture, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, SpriteMaterial } from 'three';
+import { Pause, Play } from 'lucide-react';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
 
@@ -36,7 +37,9 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const flyRef = useRef(null);
   const [heatWindow, setHeatWindow] = useState('7d');
   const [usedOnly, setUsedOnly] = useState(false);
-  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly };
+  const [replay, setReplay] = useState({ cursor: null, playing: false });
+  const [speed, setSpeed] = useState(10);
+  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, onReplay: setReplay };
 
   // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
   const data = useMemo(() => ({
@@ -77,8 +80,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       .nodeId('path')
       .nodeThreeObject(nodeObject)
       .nodeLabel(node => {
-        const act = activity.get(node.path);
-        return `${escapeHtml(node.title)}${act ? ` · ${act.source} ${act.kind} ${ago(Date.now() - act.at)}` : ''}`;
+        const [glows, at] = shown(), act = glows.get(node.path);
+        return `${escapeHtml(node.title)}${act ? ` · ${act.source} ${act.kind} ${ago(at - act.at)}` : ''}`;
       })
       .linkColor(() => '#dd8f68')
       .linkOpacity(0.3)
@@ -95,8 +98,12 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     });
 
     const colorOf = act => AGENT_COLORS[act.source] || WRITE_COLOR;
+    // Replay: `cursor` is the replayed time (null when live), and the glow is the log as of it.
+    let cursor = null, playing = false, speed = 1, lastStep = 0, lastReport = 0, replayGlow = new Map();
+    const shown = () => (cursor === null ? [activity, Date.now()] : [replayGlow, cursor]);
     const paint = () => {
       const { selected: pick, spotlight: ws, term: query } = latest.current;
+      const [glows, at] = shown();
       const hottest = Math.log1p(Math.max(0, ...heat.values()));
       for (const node of data.nodes) {
         const { sphere, glow } = node.view || {};
@@ -108,8 +115,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         sphere.scale.setScalar(1 + 0.9 * warmth);
         sphere.material.color.copy(node.path === pick ? picked : base).lerp(white, 0.6 * warmth);
         sphere.material.opacity = lit ? 1 : 0.15;
-        const act = activity.get(node.path);
-        const age = act ? 1 - (Date.now() - act.at) / (7 * DAY) : 0; // recency glow fades over a week
+        const act = glows.get(node.path);
+        const age = act ? 1 - (at - act.at) / (7 * DAY) : 0; // recency glow fades over a week
         glow.visible = age > 0 && lit;
         if (glow.visible) {
           glow.material.color.set(colorOf(act));
@@ -127,7 +134,6 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       paint();
       if (latest.current.usedOnly) filter();
     });
-    sceneRef.current = { paint, loadHeat, filter };
 
     // One orb per agent: it flies to each note the agent touches, in event order, and pulses it on arrival.
     const orbs = new Map(); // source -> { sprite, dots, history, queue, leg, pos, idleSince }
@@ -187,8 +193,23 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       orb.dots[0].material.opacity = 0.5 * opacity;
       return opacity > 0;
     };
+    const report = () => latest.current.onReplay({ cursor, playing });
+    const stepReplay = now => {
+      const from = cursor;
+      cursor += (now - lastStep) * speed;
+      lastStep = now;
+      const next = events.find(event => event.at > from);
+      // Skip quiet stretches instead of replaying empty hours: jump to just before the next event.
+      if (next && next.at > cursor + 2000 * speed) cursor = next.at - 300 * speed;
+      let fed = false;
+      for (const event of events) if (event.at > from && event.at <= cursor) { replayGlow.set(event.path, event); visit(event); fed = true; }
+      if (fed) paint();
+      if (!next || cursor >= Date.now()) return goLive(); // caught up with now
+      if (now - lastReport > 200) { lastReport = now; report(); }
+    };
     const tick = now => {
       frame = 0;
+      if (playing) stepReplay(now);
       for (const [path, p] of pulses) {
         const view = byPath.get(path)?.view;
         const [duration, spread, strength] = PULSES[p.kind];
@@ -200,7 +221,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         view.pulse.scale.setScalar(view.size * (reduced ? 9 : 7 * (1 + (spread - 1) * t)));
         view.pulse.material.opacity = reduced ? strength : strength * (1 - t);
       }
-      let busy = pulses.size > 0;
+      let busy = playing || pulses.size > 0;
       for (const orb of orbs.values()) busy = stepOrb(orb, now) || busy;
       // An arrival's pulse may already have woken the next frame; never run two loops. Stops once orbs fade.
       if (busy && !frame && !disposed) frame = requestAnimationFrame(tick);
@@ -220,6 +241,40 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       while (orb.queue.length > ORB_QUEUE) { const skipped = orb.queue.shift(); pulse(skipped.path, skipped.kind, colorOf(skipped)); }
       wake();
     };
+    // Live pulses wait while scrubbing or replaying, then play when the view returns to Live.
+    const later = [];
+    const whenLive = show => {
+      if (cursor === null) return show();
+      later.push(show);
+      if (later.length > 500) later.shift();
+    };
+    const halt = () => { for (const orb of orbs.values()) { orb.queue.length = 0; orb.leg = null; } };
+    const seek = time => {
+      cursor = Math.min(time, Date.now());
+      replayGlow = new Map();
+      for (const event of events) if (event.at <= cursor) replayGlow.set(event.path, event);
+      halt();
+      paint();
+      report();
+    };
+    const play = rate => {
+      if (cursor === null) seek(Date.now() - (latest.current.heatWindow === '24h' ? DAY : 7 * DAY));
+      speed = rate;
+      playing = true;
+      lastStep = performance.now();
+      report();
+      wake();
+    };
+    const pause = () => { playing = false; report(); };
+    function goLive() {
+      playing = false;
+      cursor = null;
+      halt();
+      paint();
+      report();
+      for (const show of later.splice(0)) show();
+    }
+    sceneRef.current = { paint, loadHeat, filter, seek, play, pause, goLive };
 
     const events = []; // the 7-day activity log, oldest first
     const remember = (path, act) => { if (!(activity.get(path)?.at > act.at)) activity.set(path, act); };
@@ -231,7 +286,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const event = { path: item.path, at: Date.parse(item.at), source: item.source, kind: item.kind };
         events.push(event);
         remember(event.path, event);
-        if (live) visit(event);
+        if (live) whenLive(() => visit(event));
       }
       since = [since, body.activity.at(-1)?.at, body.events.at(-1)?.at].filter(Boolean).sort().at(-1);
       paint();
@@ -250,7 +305,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const heard = Date.now();
         // An agent's write event lands just after its file does; wait for it so the write pulses once, in the agent's colour.
         setTimeout(() => {
-          if (!disposed) refresh().then(() => { for (const path of paths) if (!loggedWrite(path, heard - 5000)) pulse(path, 'write', WRITE_COLOR); });
+          if (!disposed) refresh().then(() => { for (const path of paths) if (!loggedWrite(path, heard - 5000)) whenLive(() => pulse(path, 'write', WRITE_COLOR)); });
         }, 800);
       },
     });
@@ -295,30 +350,48 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   useEffect(() => { if (selected) flyRef.current?.(selected); }, [selected]);
 
   const onKeyDown = event => {
-    if (event.key === 'Enter' && selected) { event.preventDefault(); onOpenNote(selected); }
+    // Only the graph itself: Enter on a control inside it must still press that control.
+    if (event.key === 'Enter' && selected && event.target === event.currentTarget) { event.preventDefault(); onOpenNote(selected); }
   };
+  const end = Date.now(), start = end - (heatWindow === '24h' ? DAY : 7 * DAY);
+  const at = replay.cursor ?? end;
+  const when = replay.cursor === null ? 'Live' : new Date(at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
   return (
     <div className="graph-3d" tabIndex={0} role="group" aria-label="3D knowledge graph. Drag to orbit, scroll to zoom. Use the note list below for keyboard selection, Enter opens the selected note." onKeyDown={onKeyDown}>
       <div className="graph-3d-mount" ref={mountRef} />
-      <div className="graph-3d-bar">
-        <label className="graph-filter">
-          Usage in
-          <select value={heatWindow} onChange={event => setHeatWindow(event.target.value)}>
-            <option value="24h">24 hours</option>
-            <option value="7d">7 days</option>
-            <option value="30d">30 days</option>
-          </select>
-        </label>
-        <label className="graph-filter">
-          <input type="checkbox" checked={usedOnly} onChange={event => setUsedOnly(event.target.checked)} /> Used only
-        </label>
+      <div className="graph-3d-top">
+        <div className="graph-3d-bar">
+          <label className="graph-filter">
+            Usage in
+            <select value={heatWindow} onChange={event => setHeatWindow(event.target.value)}>
+              <option value="24h">24 hours</option>
+              <option value="7d">7 days</option>
+              <option value="30d">30 days</option>
+            </select>
+          </label>
+          <label className="graph-filter">
+            <input type="checkbox" checked={usedOnly} onChange={event => setUsedOnly(event.target.checked)} /> Used only
+          </label>
+        </div>
+        <ul className="graph-3d-legend" aria-label="Agent colours">
+          {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
+            <li key={name}><span className="graph-legend-dot" style={{ backgroundColor: color }} />{name === 'write' ? 'external write' : name}</li>
+          ))}
+        </ul>
       </div>
-      <ul className="graph-3d-legend" aria-label="Agent colours">
-        {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
-          <li key={name}><span className="graph-legend-dot" style={{ backgroundColor: color }} />{name === 'write' ? 'external write' : name}</li>
-        ))}
-      </ul>
+      <div className="graph-3d-timeline" role="group" aria-label="Activity replay">
+        <button type="button" aria-label={replay.playing ? 'Pause replay' : 'Play replay'} onClick={() => (replay.playing ? sceneRef.current?.pause() : sceneRef.current?.play(speed))}>
+          {replay.playing ? <Pause size={14} /> : <Play size={14} />}
+        </button>
+        <select aria-label="Replay speed" value={speed} onChange={event => { setSpeed(Number(event.target.value)); if (replay.playing) sceneRef.current?.play(Number(event.target.value)); }}>
+          {[1, 10, 60].map(rate => <option key={rate} value={rate}>{rate}×</option>)}
+        </select>
+        <input type="range" aria-label="Replay time" aria-valuetext={when} min={start} max={end} step={60000} value={Math.max(start, at)}
+          onChange={event => { sceneRef.current?.pause(); sceneRef.current?.seek(Number(event.target.value)); }} />
+        <span className="graph-3d-time">{when}</span>
+        <button type="button" aria-pressed={replay.cursor === null} onClick={() => sceneRef.current?.goLive()}>Live</button>
+      </div>
     </div>
   );
 }
