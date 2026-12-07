@@ -91,6 +91,8 @@ The Graph view has a 2D/3D switch. In 3D, notes glow in the colour of the agent 
 
 Activity comes from a seven-day log kept beside the usage receipts: one event per delivered note (read, excerpt, context) and one per agent write, each with its time and source. Editor saves and human-approved optimizer changes are not logged, and the log does not affect usage counts or stale-note cleanup. A logging failure never fails the read or write it describes. `GET /api/activity?since=<ISO time>&until=<ISO time>` returns `events` (oldest first, the newest 5,000 when capped, with `truncated`) plus `activity`, each note's last use, which seeds the glow. It only shows activity routed through Axiom; an agent that edits or reads the vault files directly does not appear. All MCP clients share one colour.
 
+Each active agent appears as a glowing orb in its colour that flies to the notes it touches, in event order, with a short fading trail, and pulses each note as it arrives. Large bursts, such as a broad search, pulse the overflow in place. An orb fades after about 15 seconds of quiet and returns where it left off. With reduced motion, orbs jump between notes without trails.
+
 **Usage in** (24 hours, 7 days or 30 days) sizes and brightens each note by how often it was used in that window, on a log scale. **Used only** hides notes with no use in the window. Counts come from `GET /api/heat?window=24h|7d|30d`: deliveries from the daily receipts, which count whole UTC days (so 24 hours covers today and yesterday), plus agent writes from the seven-day log, so writes older than seven days do not count towards 30 days.
 
 ## Clean up notes

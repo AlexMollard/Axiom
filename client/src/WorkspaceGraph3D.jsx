@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
-import { CanvasTexture, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, SpriteMaterial, AdditiveBlending } from 'three';
+import { AdditiveBlending, CanvasTexture, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, SpriteMaterial } from 'three';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
 
@@ -11,7 +11,9 @@ export const AGENT_COLORS = { claude: '#dd8f68', omp: '#8aa3ab', cli: '#97b18d',
 const WRITE_COLOR = '#f0f0ef';
 // Search results are a softer, wider, slower pulse than reads and writes.
 const PULSES = { read: [1600, 1.8, 0.9], context: [1600, 1.8, 0.9], write: [1600, 1.8, 0.9], excerpt: [2600, 3.5, 0.45] };
-const escapeHtml = text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+// Orbs: trail dots, ms of quiet before fading, fade ms, and the most queued visits.
+const TRAIL = 12, ORB_IDLE = 15000, ORB_FADE = 3000, ORB_QUEUE = 24;
+const escapeHtml =text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
 
 function haloTexture() {
@@ -127,6 +129,64 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     });
     sceneRef.current = { paint, loadHeat, filter };
 
+    // One orb per agent: it flies to each note the agent touches, in event order, and pulses it on arrival.
+    const orbs = new Map(); // source -> { sprite, dots, history, queue, leg, pos, idleSince }
+    const glowSprite = (material, size) => {
+      const sprite = new Sprite(material);
+      sprite.scale.setScalar(size);
+      sprite.raycast = () => {};
+      return sprite;
+    };
+    const makeOrb = source => {
+      const color = new Color(AGENT_COLORS[source] || WRITE_COLOR);
+      // A whiter core than the recency glow, so the moving body reads as distinct from lit notes.
+      const sprite = glowSprite(new SpriteMaterial({ map: texture, color: color.clone().lerp(white, 0.45), blending: AdditiveBlending, depthWrite: false, transparent: true }), 13);
+      // The trail is a comet of shrinking dots on recent positions; WebGL lines are always 1px.
+      const trailMaterial = new SpriteMaterial({ map: texture, color, blending: AdditiveBlending, depthWrite: false, transparent: true });
+      const dots = Array.from({ length: TRAIL }, (_, i) => glowSprite(trailMaterial, 9 * (1 - i / TRAIL)));
+      for (const dot of dots) dot.visible = false;
+      fg.scene().add(sprite, ...dots);
+      return { sprite, dots, history: [], queue: [], leg: null, pos: null, idleSince: 0 };
+    };
+    const disposeOrbs = () => {
+      for (const { sprite, dots } of orbs.values()) {
+        fg.scene().remove(sprite, ...dots);
+        sprite.material.dispose();
+        dots[0].material.dispose(); // shared by every dot
+      }
+      orbs.clear();
+    };
+    const placed = path => { const node = byPath.get(path); return node?.x === undefined ? null : node; };
+    const arrive = (orb, event, now) => { orb.idleSince = now; pulse(event.path, event.kind, colorOf(event)); };
+    const stepOrb = (orb, now) => {
+      if (!orb.leg && orb.queue.length) {
+        const event = orb.queue.shift(), target = placed(event.path);
+        if (target && orb.pos && !reduced) orb.leg = { event, from: { ...orb.pos }, start: now, duration: Math.max(150, 900 / (1 + orb.queue.length)) };
+        else if (target) { orb.pos = { x: target.x, y: target.y, z: target.z }; arrive(orb, event, now); } // first sighting, or reduced motion: jump
+      }
+      if (orb.leg) {
+        const target = placed(orb.leg.event.path), t = Math.min(1, (now - orb.leg.start) / orb.leg.duration), ease = t * t * (3 - 2 * t);
+        const from = orb.leg.from;
+        if (target) orb.pos = { x: from.x + (target.x - from.x) * ease, y: from.y + (target.y - from.y) * ease, z: from.z + (target.z - from.z) * ease };
+        if (t >= 1 || !target) { arrive(orb, orb.leg.event, now); orb.leg = null; }
+      }
+      if (!orb.pos) return orb.queue.length > 0;
+      const quiet = orb.leg || orb.queue.length ? 0 : now - orb.idleSince;
+      const opacity = Math.max(0, Math.min(1, 1 - (quiet - ORB_IDLE) / ORB_FADE));
+      orb.sprite.position.set(orb.pos.x, orb.pos.y, orb.pos.z);
+      orb.sprite.material.opacity = opacity;
+      orb.sprite.visible = opacity > 0;
+      // Every other frame's position, newest first; a resting orb's trail shrinks into it. Reduced motion: no trail.
+      orb.history.unshift(orb.leg ? { ...orb.pos } : null);
+      orb.history.length = Math.min(orb.history.length, TRAIL * 2);
+      orb.dots.forEach((dot, i) => {
+        const point = orb.history[i * 2];
+        dot.visible = !reduced && Boolean(point);
+        if (point) dot.position.set(point.x, point.y, point.z);
+      });
+      orb.dots[0].material.opacity = 0.5 * opacity;
+      return opacity > 0;
+    };
     const tick = now => {
       frame = 0;
       for (const [path, p] of pulses) {
@@ -140,12 +200,25 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         view.pulse.scale.setScalar(view.size * (reduced ? 9 : 7 * (1 + (spread - 1) * t)));
         view.pulse.material.opacity = reduced ? strength : strength * (1 - t);
       }
-      if (pulses.size && !disposed) frame = requestAnimationFrame(tick);
+      let busy = pulses.size > 0;
+      for (const orb of orbs.values()) busy = stepOrb(orb, now) || busy;
+      // An arrival's pulse may already have woken the next frame; never run two loops. Stops once orbs fade.
+      if (busy && !frame && !disposed) frame = requestAnimationFrame(tick);
     };
+    const wake = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
     const pulse = (path, kind, color) => {
       if (disposed || !byPath.has(path)) return;
       pulses.set(path, { start: performance.now(), kind, color });
-      if (!frame) frame = requestAnimationFrame(tick);
+      wake();
+    };
+    const visit = event => {
+      if (disposed || !byPath.has(event.path)) return;
+      if (!orbs.has(event.source)) orbs.set(event.source, makeOrb(event.source));
+      const orb = orbs.get(event.source);
+      orb.queue.push(event);
+      // A burst far larger than the orb can fly (a big search, fast replay) pulses the overflow in place.
+      while (orb.queue.length > ORB_QUEUE) { const skipped = orb.queue.shift(); pulse(skipped.path, skipped.kind, colorOf(skipped)); }
+      wake();
     };
 
     const events = []; // the 7-day activity log, oldest first
@@ -158,7 +231,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const event = { path: item.path, at: Date.parse(item.at), source: item.source, kind: item.kind };
         events.push(event);
         remember(event.path, event);
-        if (live) pulse(event.path, event.kind, colorOf(event));
+        if (live) visit(event);
       }
       since = [since, body.activity.at(-1)?.at, body.events.at(-1)?.at].filter(Boolean).sort().at(-1);
       paint();
@@ -207,6 +280,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       observer.disconnect();
       unsubscribe();
       sceneRef.current = flyRef.current = null;
+      disposeOrbs(); // added to the scene directly, so _destructor does not free them
       const renderer = fg.renderer();
       fg._destructor();
       renderer.forceContextLoss();
