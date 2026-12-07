@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
 import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Euler, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, MeshLambertMaterial, MOUSE, Raycaster, RepeatWrapping, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3 } from 'three';
-import { CircleHelp, Pause, Play } from 'lucide-react';
+import { CircleHelp, Clapperboard, Pause, Play } from 'lucide-react';
 import { cameraKey, clampPitch, flyVector, nextFlySpeed, speedLabel } from './camera-controls.mjs';
+import { createShots } from './cinematic-shots.mjs';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
 import { workspaceColor } from './workspace-colors.mjs';
@@ -36,6 +37,8 @@ const BEAM_CAP = 40, BEAM_TRAVEL = 600, BEAM_FADE = 2500, BEAM_FLOW = 2.5;
 const BEAM_STYLE = { write: [1, 8], read: [0.6, 5], context: [0.6, 5], excerpt: [0.3, 2.5] };
 // Agent routes: the most hops lit at once, ms a hop stays fully lit after the orb lands, then ms to fade out.
 const PATH_CAP = 60, PATH_HOLD = 8000, PATH_FADE = 6000;
+// Cinematic camera: ms it stays paused after camera input, ms per idle orbit, and its spring rate (settles in ~2.5 s).
+const CINE_PAUSE = 15000, CINE_TURN = 150000, CINE_EASE = 2.2;
 const WINDOW_DAYS = { '24h': 1, '7d': 7, '30d': 30 };
 // View switches kept across restarts (and shared with a popped-out graph window, which has the same origin).
 const readSwitch = (key, fallback) => { try { const value = localStorage.getItem(key); return value === null ? fallback : value === '1'; } catch { return fallback; } };
@@ -119,7 +122,7 @@ function sizeLabel(sprite, viewHeight, tanV) {
   sprite.scale.set((y * width) / height, y, 1);
 }
 
-export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit }) {
+export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, popout = false }) {
   const mountRef = useRef(null);
   const latest = useRef({});
   const sceneRef = useRef(null);
@@ -132,7 +135,12 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const [help, setHelp] = useState(false);
   const [toast, setToast] = useState('');
   const [titles, setTitles] = useState(() => readSwitch('axiom-graph3d-titles', true));
-  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, titles, onReplay: setReplay };
+  // A popped-out graph keeps its own Cinematic switch (on by default), so it does not turn the main window cinematic.
+  const cineKey = popout ? 'axiom-graph3d-cinematic-popout' : 'axiom-graph3d-cinematic';
+  const [cinematic, setCinematic] = useState(() => readSwitch(cineKey, popout));
+  const [cineResume, setCineResume] = useState(0); // epoch ms a paused Cinematic camera resumes at
+  const [, setClock] = useState(0);
+  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, titles, cinematic, onReplay: setReplay, onCinePause: setCineResume };
 
   // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
   const data = useMemo(() => ({
@@ -649,7 +657,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       }
       streaks.begin();
       // Every stepper runs each frame (no short-circuit): each one draws as well as reporting whether it is busy.
-      let busy = [stepBeams(now), stepPaths(now), stepFly(now)].includes(true) || playing || pulses.size > 0;
+      let busy = [stepBeams(now), stepPaths(now), stepFly(now), stepCine(now)].includes(true) || playing || pulses.size > 0;
       for (const orb of orbs.values()) busy = stepOrb(orb, now) || busy;
       streaks.end();
       // An arrival's pulse may already have woken the next frame; never run two loops.
@@ -678,6 +686,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     };
     const visit = event => {
       if (disposed || !byPath.has(event.path)) return;
+      cineTouch(event.source, event.path);
       if (!harnesses.has(event.source)) return pulse(event.path, event.kind, colorOf(event)); // no harness, so no orb
       if (!orbs.has(event.source)) orbs.set(event.source, makeOrb(event.source));
       const orb = orbs.get(event.source);
@@ -720,7 +729,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       report();
       for (const show of later.splice(0)) show();
     }
-    sceneRef.current = { paint, loadHeat, filter, seek, play, pause, goLive, relabel: () => { cullLabels(); wake(); } };
+    sceneRef.current = { paint, loadHeat, filter, seek, play, pause, goLive, relabel: () => { cullLabels(); wake(); },
+      cinematic: () => { cine.pausedUntil = cine.last = 0; shots.reset(); cineLater(); wake(); } };
 
     const events = []; // the 7-day activity log, oldest first
     const remember = (path, act) => { if (!(activity.get(path)?.at > act.at)) activity.set(path, act); };
@@ -749,7 +759,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const heard = Date.now();
         // An agent's write event lands just after its file does; wait for it so the write pulses once, in the agent's colour.
         setTimeout(() => {
-          if (!disposed) refresh().then(() => { for (const path of paths) if (!loggedWrite(path, heard - 5000)) whenLive(() => pulse(path, 'write', WRITE_COLOR)); });
+          if (!disposed) refresh().then(() => { for (const path of paths) if (!loggedWrite(path, heard - 5000)) whenLive(() => { pulse(path, 'write', WRITE_COLOR); cineTouch(null, path); }); });
         }, 800);
       },
     });
@@ -762,11 +772,12 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     fg.onEngineStop(() => {
       placeHarnesses(); // the settled layout decides the ring and the node scale
       cullLabels(); // also runs after a visibility change, which brings back labelled nodes
-      if (!fitted) { fitted = true; fitAll(); }
+      if (!fitted) { fitted = true; if (!cineOn()) fitAll(); } // Cinematic frames the cloud itself
       wake(); // render the settled frame (and the zoom tween)
     });
     let flyingUntil = 0, followed = null, ticks = 0;
     flyRef.current = path => {
+      cinePause(); // selecting a note, here or from a list, is camera input
       const node = byPath.get(path);
       if (!node || node.x === undefined) return;
       const dist = Math.max(90, node.view.size * 10), ratio = 1 + dist / Math.hypot(node.x, node.y, node.z || 1); // keeps a big note's rings in view
@@ -775,6 +786,99 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       fg.cameraPosition({ x: node.x * ratio, y: node.y * ratio, z: (node.z || 0) * ratio }, node, reduced ? 0 : 700);
       wake();
     };
+    // Cinematic: while on and Live, the camera drifts on a slow orbit around the whole cloud and eases toward live
+    // activity (the agent's harness and the route it is walking), one shot per hold window, then drifts back out
+    // when things go quiet. Camera input pauses it for CINE_PAUSE ms. Reduced motion: instant cuts, at most one per
+    // 8 s, and the plain overview instead of the orbit.
+    const shots = createShots({ reduced });
+    const cine = { pausedUntil: 0, last: 0, timer: 0, orbit: null, framed: false, vel: new Vector3(), lookVel: new Vector3(), goal: new Vector3(), aimAt: new Vector3(), step: new Vector3() };
+    const cineOn = () => Boolean(latest.current.cinematic && cursor === null && cloud && !flying && !document.hidden);
+    // No frame loop runs during a pause or between reduced-motion cuts, so one timer wakes the next check.
+    const cineLater = () => {
+      clearTimeout(cine.timer);
+      if (disposed || !latest.current.cinematic) return;
+      const now = performance.now(), wait = Math.max(cine.pausedUntil - now, reduced ? shots.due(now) : 0);
+      if (wait < Infinity) cine.timer = setTimeout(wake, wait + 20);
+    };
+    const cineTouch = (source, path) => {
+      if (!latest.current.cinematic || cursor !== null) return; // live only; replay keeps its own camera
+      shots.touch(source, path, performance.now());
+      cineLater();
+    };
+    const cinePause = () => {
+      if (!latest.current.cinematic) return;
+      cine.pausedUntil = performance.now() + CINE_PAUSE;
+      latest.current.onCinePause(Date.now() + CINE_PAUSE);
+      cineLater();
+    };
+    // Distance at which a sphere `across` wide and `up` tall (radii) just fits the view.
+    const fitDist = (across, up) => {
+      const camera = fg.camera(), v = (camera.fov * Math.PI) / 360, h = Math.atan(Math.tan(v) * camera.aspect);
+      return Math.max(across / Math.sin(h), up / Math.sin(v));
+    };
+    // The idle orbit: about one turn per CINE_TURN, with a slight push in and out and a gentle bob, framing the
+    // notes and the harness ring from any side.
+    const idleGoal = now => {
+      const camera = fg.camera(), { x, y, z } = cloud;
+      if (!cine.orbit) cine.orbit = { at: now, angle: Math.atan2(camera.position.x - x, camera.position.z - z) }; // from where the camera is
+      const t = (now - cine.orbit.at) / 1000, angle = cine.orbit.angle + (2000 * Math.PI * t) / CINE_TURN, lift = 0.12 * Math.sin((2 * Math.PI * t) / 27);
+      const dist = fitDist(Math.hypot(cloud.rx, cloud.deep), cloud.ry) * (1 + 0.05 * Math.sin((2 * Math.PI * t) / 40));
+      cine.goal.set(x + dist * Math.sin(angle) * Math.cos(lift), y + dist * Math.sin(lift), z + dist * Math.cos(angle) * Math.cos(lift));
+      cine.aimAt.set(x, y, z);
+    };
+    // A shot of an agent at work: its harness, its orb and its latest notes. The camera looks across the line from
+    // the harness to the route, so both spread over the screen, turned about 25° toward the harness and a little
+    // above (a 3/4 view), on whichever side the camera already is. Without a harness (an unlogged change), the
+    // same from the camera's current side.
+    const shotGoal = ({ agent, paths }) => {
+      const points = paths.map(placed).filter(node => node && used(node)).map(node => new Vector3(node.x, node.y, node.z || 0));
+      if (!points.length) return false;
+      const harness = harnesses.get(agent), orb = orbs.get(agent)?.pos, camera = fg.camera();
+      if (orb) points.push(new Vector3(orb.x, orb.y, orb.z));
+      const centre = points.reduce((sum, p) => sum.add(p), new Vector3()).divideScalar(points.length);
+      let reach = Math.max(...points.map(p => p.distanceTo(centre))) + 20 * nodeScale;
+      const toward = harness?.group.visible ? harness.group.position.clone().sub(centre) : new Vector3();
+      if (toward.lengthSq()) { reach = Math.max(reach, toward.length() * 0.6 + 12 * nodeScale); centre.addScaledVector(toward, 0.4); }
+      const across = toward.clone().cross(WORLD_UP), side = camera.position.clone().sub(centre).setY(0);
+      const dir = across.lengthSq() > 1e-6 ? across.normalize() : side.lengthSq() > 1e-6 ? side.normalize() : new Vector3(0, 0, 1);
+      if (dir.dot(side) < 0) dir.negate();
+      const turn = toward.setY(0).lengthSq() > 1e-6 ? toward.normalize() : dir.clone().applyAxisAngle(WORLD_UP, Math.PI / 2);
+      dir.multiplyScalar(Math.cos(0.45)).addScaledVector(turn, Math.sin(0.45)).normalize();
+      const dist = Math.max(fitDist(reach, reach * 0.8), 60 * nodeScale);
+      cine.goal.copy(centre).addScaledVector(dir, dist).addScaledVector(WORLD_UP, dist * 0.25);
+      cine.aimAt.copy(centre);
+      return true;
+    };
+    // Critically damped: eases in and settles without overshoot, whatever the goal does.
+    const spring = (x, v, goal, dt) => {
+      v.addScaledVector(cine.step.subVectors(goal, x), CINE_EASE * CINE_EASE * dt).divideScalar(1 + 2 * CINE_EASE * dt);
+      x.addScaledVector(v, dt);
+    };
+    const stepCine = now => {
+      if (!cineOn() || now < cine.pausedUntil) { cine.last = 0; return false; }
+      const first = !cine.last, dt = first ? 0 : Math.min(1, (now - cine.last) / 1000);
+      cine.last = now;
+      if (first) { cine.vel.set(0, 0, 0); cine.lookVel.set(0, 0, 0); cine.orbit = null; shots.reset(); } // ease in from wherever the camera is
+      const { shot, changed } = shots.next(now);
+      if (changed || first) cine.framed = shot ? shotGoal(shot) : false;
+      if (reduced) {
+        if (changed || first) { if (cine.framed) fg.cameraPosition(cine.goal, cine.aimAt, 0); else fitAll(); }
+        cineLater();
+        return false;
+      }
+      if (cine.framed) cine.orbit = null;
+      else idleGoal(now);
+      const camera = fg.camera();
+      // Small steps, so a slow or dropped frame keeps time instead of slowing the move or overshooting.
+      for (let left = dt; left > 0; left -= 1 / 60) {
+        spring(camera.position, cine.vel, cine.goal, Math.min(left, 1 / 60));
+        spring(controls.target, cine.lookVel, cine.aimAt, Math.min(left, 1 / 60));
+      }
+      camera.lookAt(controls.target); // the controls' own update keeps aiming at the target
+      userMoved = true; // the view is no longer the automatic fit, so a resize does not refit over it
+      return true;
+    };
+
     // Labels keep a fixed screen size, so hide any that would overlap a bigger hub's label, and any whose hub is too
     // small on screen to be worth naming. Runs on layout ticks, camera moves and resizes only.
     const point = new Vector3();
@@ -800,8 +904,9 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     controls.addEventListener('change', onCamera);
     // Damping and camera tweens run inside the render loop, so a press or wheel must restart it; pointer
     // moves also drive hover tooltips, and a click needs one frame to find the node under it.
-    const onStart = () => { userMoved = true; wake(); };
+    const onStart = () => { userMoved = true; cinePause(); wake(); };
     controls.addEventListener('start', onStart);
+    controls.addEventListener('end', cinePause); // counts from the end of a long drag, not its start
     const pointerEvents = ['pointermove', 'pointerdown', 'wheel'];
     for (const type of pointerEvents) mount.addEventListener(type, wake, { passive: true });
 
@@ -873,6 +978,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const action = cameraKey(event, Boolean(flying));
       if (!action) return;
       event.preventDefault();
+      cinePause();
       if (action === 'fly') {
         if (!held.size) flyAt = performance.now();
         held.add(event.code);
@@ -881,7 +987,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       else fitAll();
     };
     const onKeyUp = event => { fast = event.shiftKey; held.delete(event.code); };
-    const onHidden = () => { if (document.hidden) endFly(); };
+    const onHidden = () => { if (document.hidden) endFly(); else wake(); }; // hidden: no frames at all; shown again: Cinematic carries on
     mount.addEventListener('pointerdown', onFlyDown, { capture: true }); // before the orbit controls on the canvas
     mount.addEventListener('pointermove', onFlyLook);
     mount.addEventListener('pointerup', onFlyUp);
@@ -936,6 +1042,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       disposeHarnesses();
       controls.removeEventListener('change', onCamera);
       controls.removeEventListener('start', onStart);
+      controls.removeEventListener('end', cinePause);
+      clearTimeout(cine.timer);
       for (const type of pointerEvents) mount.removeEventListener(type, wake);
       clearTimeout(toastTimer);
       mount.removeEventListener('pointerdown', onFlyDown, { capture: true });
@@ -970,6 +1078,13 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   }, [heatWindow]);
   useEffect(() => { sceneRef.current?.filter(); }, [usedOnly]);
   useEffect(() => { saveSwitch('axiom-graph3d-titles', titles); sceneRef.current?.relabel(); }, [titles]);
+  useEffect(() => { saveSwitch(cineKey, cinematic); setCineResume(0); sceneRef.current?.cinematic(); }, [cinematic, cineKey]);
+  // The paused chip's countdown: one update a second, only while paused.
+  useEffect(() => {
+    if (!cineResume) return undefined;
+    const id = setInterval(() => (Date.now() >= cineResume ? setCineResume(0) : setClock(Date.now())), 1000);
+    return () => clearInterval(id);
+  }, [cineResume]);
   useEffect(() => { if (selected) flyRef.current?.(selected); }, [selected]);
   useEffect(() => { if (follow && selected) flyRef.current?.(selected); }, [follow]);
 
@@ -987,6 +1102,10 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     <div className="graph-3d" tabIndex={0} role="group" aria-label="3D knowledge graph. Drag to orbit, scroll to zoom, hold the right button and use W A S D to fly. F frames the selected note, A frames everything; the Camera controls button lists the rest. Use the note list below for keyboard selection, Enter opens the selected note." onKeyDown={onKeyDown}>
       <div className="graph-3d-mount" ref={mountRef} />
       <div className="graph-3d-toast" role="status">{toast}</div>
+      {cinematic && cineResume > Date.now() && (
+        // Only the words are a live region, so the countdown is not announced every second.
+        <div className="graph-3d-chip"><span role="status">Cinematic paused</span>, resumes in {Math.max(1, Math.ceil((cineResume - Date.now()) / 1000))} s</div>
+      )}
       <div className="graph-3d-top">
         <div className="graph-3d-bar">
           <label className="graph-filter">
@@ -1006,6 +1125,10 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
           <label className="graph-filter">
             <input type="checkbox" checked={titles} onChange={event => setTitles(event.target.checked)} /> Note titles
           </label>
+          <button type="button" className="graph-3d-switch" aria-pressed={cinematic} onClick={() => setCinematic(value => !value)}
+            title="While Live, the camera drifts around the graph and eases toward live activity; any camera input pauses it">
+            <Clapperboard size={14} aria-hidden="true" /> Cinematic
+          </button>
           <button type="button" className="graph-3d-help-toggle" aria-label="Camera controls" aria-expanded={help} aria-controls="graph-3d-help" onClick={() => setHelp(value => !value)}>
             <CircleHelp size={16} />
           </button>
@@ -1019,6 +1142,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
                 <dt>F</dt><dd>Frame the selected note, or everything</dd>
                 <dt>A</dt><dd>Frame everything</dd>
                 <dt>Click, double-click, Enter</dt><dd>Select, open; Alt+click opens a split</dd>
+                <dt>Cinematic</dt><dd>While Live, the camera drifts around the graph and eases toward live activity; any camera input or selection pauses it for 15 s</dd>
               </dl>
             </div>
           )}

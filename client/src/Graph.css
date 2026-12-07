@@ -50,6 +50,10 @@
 .workspace-graph .graph-3d-help-toggle { display: grid; place-items: center; padding: 3px; color: var(--fg-secondary); }
 .workspace-graph .graph-3d-help-toggle[aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent-bright); }
 .workspace-graph .graph-3d-help-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.workspace-graph .graph-3d-switch { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; font-size: 12px; color: var(--fg-secondary); }
+.workspace-graph .graph-3d-switch[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-surface); color: var(--accent-bright); }
+.workspace-graph .graph-3d-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.workspace-graph .graph-3d-chip { position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); z-index: 2; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--surface-raised) 92%, transparent); color: var(--fg-secondary); font-size: 12px; white-space: nowrap; pointer-events: none; }
 /* Out of flow, so opening it does not change the overlay height the camera fit measures. */
 .workspace-graph .graph-3d-help { position: absolute; top: calc(100% + 6px); left: 0; z-index: 2; width: min(380px, calc(100vw - 40px)); padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); color: var(--fg-secondary); font-size: 12px; line-height: 1.45; }
 .workspace-graph .graph-3d-help dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
