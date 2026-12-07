@@ -122,6 +122,67 @@ function sizeLabel(sprite, viewHeight, tanV) {
   sprite.scale.set((y * width) / height, y, 1);
 }
 
+const VERBS = { read: 'read', excerpt: 'searched', context: 'pulled into context', write: 'wrote', external: 'changed outside Axiom' };
+const since = ms => (ms < 10000 ? 'now' : ms < 60000 ? `${Math.floor(ms / 1000)}s` : ms < 3600000 ? `${Math.floor(ms / 60000)}m` : ms < DAY ? `${Math.floor(ms / 3600000)}h` : `${Math.floor(ms / DAY)}d`);
+const describe = (row, notes) => {
+  const who = row.source ?? 'A change', what = row.paths.length > 1 ? `${row.paths.length} notes` : notes.get(row.paths[0])?.title ?? row.paths[0];
+  return row.kind === 'external' ? `${what} changed outside Axiom` : `${who} ${VERBS[row.kind] ?? row.kind} ${what}`;
+};
+
+// The live activity log in the corner: newest at the bottom, older rows fading. Re-renders on events, and every
+// few seconds for the relative times, never per frame. Screen readers hear at most one row every 10 s.
+function ActivityLog({ rows, replay, notes, open, onOpen, cinematic, onPick }) {
+  const [, setClock] = useState(0);
+  const [expanded, setExpanded] = useState(null); // the search row showing its notes
+  const [said, setSaid] = useState('');
+  const saidAt = useRef(0);
+  useEffect(() => {
+    if (!rows.length || replay) return undefined;
+    const id = setInterval(() => setClock(Date.now()), 5000);
+    return () => clearInterval(id);
+  }, [rows.length, replay]);
+  useEffect(() => {
+    const row = rows.at(-1);
+    if (!row || !open) return undefined;
+    const id = setTimeout(() => { saidAt.current = Date.now(); setSaid(describe(row, notes)); }, Math.max(0, saidAt.current + 10000 - Date.now()));
+    return () => clearTimeout(id);
+  }, [rows, open, notes]);
+  if (!open) return <button type="button" className="graph-3d-log-open" onClick={() => onOpen(true)}>Activity</button>;
+  const now = Date.now();
+  const title = path => notes.get(path)?.title ?? path.split('/').at(-1).replace(/\.md$/, '');
+  const note = path => (
+    <button type="button" className="graph-3d-log-note" style={{ color: workspaceColor(notes.get(path)?.ws ?? 'global') }} onClick={() => onPick(path)} title={title(path)}>{title(path)}</button>
+  );
+  return (
+    <section className={`graph-3d-log${cinematic ? ' is-cinematic' : ''}`} aria-label={replay ? 'Replayed activity' : 'Live activity'}>
+      <header>
+        <span>{replay ? 'Replay' : 'Live activity'}</span>
+        <button type="button" aria-label="Hide the activity log" onClick={() => onOpen(false)}>×</button>
+      </header>
+      {!rows.length && <p className="graph-3d-log-empty">Waiting for agents…</p>}
+      <ol>
+        {rows.map((row, i) => {
+          const many = row.paths.length > 1;
+          return (
+            <li key={row.id} style={{ opacity: 0.4 + (0.6 * (i + 1)) / rows.length }} className={expanded === row.id ? 'is-open' : ''}>
+              <span className="graph-3d-log-dot" style={{ background: AGENT_COLORS[row.source] ?? WRITE_COLOR }} aria-hidden="true" />
+              <span className="graph-3d-log-text">
+                {row.kind === 'external' ? <>{note(row.paths[0])} <span>changed outside Axiom</span></> : <>
+                  <b>{row.source}</b> <span>{VERBS[row.kind] ?? row.kind}</span>{' '}
+                  {many ? <button type="button" className="graph-3d-log-more" aria-expanded={expanded === row.id} onClick={() => setExpanded(expanded === row.id ? null : row.id)}>· {row.paths.length} notes</button> : note(row.paths[0])}
+                </>}
+              </span>
+              <time dateTime={new Date(row.at).toISOString()}>{replay ? new Date(row.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : since(now - row.at)}</time>
+              {many && <ul className="graph-3d-log-notes">{row.paths.map(path => <li key={path}>{note(path)}</li>)}</ul>}
+            </li>
+          );
+        })}
+      </ol>
+      <p className="sr-only" role="status" aria-live="polite">{said}</p>
+    </section>
+  );
+}
+
 export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, popout = false }) {
   const mountRef = useRef(null);
   const latest = useRef({});
@@ -140,13 +201,17 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const [cinematic, setCinematic] = useState(() => readSwitch(cineKey, popout));
   const [cineResume, setCineResume] = useState(0); // epoch ms a paused Cinematic camera resumes at
   const [, setClock] = useState(0);
-  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, titles, cinematic, onReplay: setReplay, onCinePause: setCineResume };
+  const [log, setLog] = useState({ live: [], replay: [] });
+  const [logOpen, setLogOpen] = useState(() => readSwitch('axiom-graph3d-log', true));
+  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, titles, cinematic, onReplay: setReplay, onCinePause: setCineResume,
+    onLog: (mode, rows) => setLog(value => ({ ...value, [mode]: rows })) };
 
   // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
   const data = useMemo(() => ({
     nodes: graph.nodes.map(({ path, title, degree, workspaceId, project: ws, external, _search }) => ({ path, title, degree, ws: workspaceId || ws || 'global', external, _search })),
     links: graph.edges.map(edge => ({ source: edge.source.path ?? edge.source, target: edge.target.path ?? edge.target })),
   }), [graph]);
+  const notes = useMemo(() => new Map(data.nodes.map(node => [node.path, node])), [data]);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -684,8 +749,22 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       pulses.set(path, { start: performance.now(), kind, color });
       wake();
     };
+    // The activity log: the same events the beams show, live (or replayed while replaying), handed to React per
+    // event, never per frame. A search's excerpts from one agent fold into one row.
+    const LOG_ROWS = 10, rows = { live: [], replay: [] };
+    let rowId = 0;
+    const logEvent = (event, external = false) => {
+      const mode = cursor === null ? 'live' : 'replay', list = rows[mode], last = list.at(-1);
+      if (!external && event.kind === 'excerpt' && last?.kind === 'excerpt' && last.source === event.source && Math.abs(event.at - last.at) < 5000) {
+        list[list.length - 1] = { ...last, at: Math.max(last.at, event.at), paths: last.paths.includes(event.path) ? last.paths : [...last.paths, event.path] };
+      } else list.push({ id: ++rowId, source: external ? null : event.source, kind: external ? 'external' : event.kind, paths: [event.path], at: event.at });
+      if (list.length > LOG_ROWS) list.splice(0, list.length - LOG_ROWS);
+      latest.current.onLog(mode, list.slice());
+    };
+    const clearReplayLog = () => { rows.replay = []; latest.current.onLog('replay', []); };
     const visit = event => {
       if (disposed || !byPath.has(event.path)) return;
+      logEvent(event);
       cineTouch(event.source, event.path);
       if (!harnesses.has(event.source)) return pulse(event.path, event.kind, colorOf(event)); // no harness, so no orb
       if (!orbs.has(event.source)) orbs.set(event.source, makeOrb(event.source));
@@ -709,6 +788,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       replayGlow = new Map();
       for (const event of events) if (event.at <= cursor) replayGlow.set(event.path, event);
       halt();
+      clearReplayLog();
       paint();
       report();
     };
@@ -725,6 +805,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       playing = false;
       cursor = null;
       halt();
+      clearReplayLog();
       paint();
       report();
       for (const show of later.splice(0)) show();
@@ -743,6 +824,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       since = [since, body.activity.at(-1)?.at, body.events.at(-1)?.at].filter(Boolean).sort().at(-1);
       countHarnesses(); // before the visits, so a harness's first event already has its node to beam from
       if (live) for (const event of fresh) whenLive(() => visit(event));
+      else { const known = new Set(data.nodes.map(node => node.path)); for (const event of fresh.filter(item => known.has(item.path)).slice(-LOG_ROWS)) logEvent(event); } // opens with the latest few
       paint();
     };
     const fetchActivity = () => fetch(`/api/activity?since=${encodeURIComponent(since)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
@@ -759,7 +841,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const heard = Date.now();
         // An agent's write event lands just after its file does; wait for it so the write pulses once, in the agent's colour.
         setTimeout(() => {
-          if (!disposed) refresh().then(() => { for (const path of paths) if (!loggedWrite(path, heard - 5000)) whenLive(() => { pulse(path, 'write', WRITE_COLOR); cineTouch(null, path); }); });
+          if (!disposed) refresh().then(() => { for (const path of paths) if (!loggedWrite(path, heard - 5000)) whenLive(() => { pulse(path, 'write', WRITE_COLOR); cineTouch(null, path); if (byPath.has(path)) logEvent({ path, at: Date.now() }, true); }); });
         }, 800);
       },
     });
@@ -1078,6 +1160,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   }, [heatWindow]);
   useEffect(() => { sceneRef.current?.filter(); }, [usedOnly]);
   useEffect(() => { saveSwitch('axiom-graph3d-titles', titles); sceneRef.current?.relabel(); }, [titles]);
+  useEffect(() => saveSwitch('axiom-graph3d-log', logOpen), [logOpen]);
   useEffect(() => { saveSwitch(cineKey, cinematic); setCineResume(0); sceneRef.current?.cinematic(); }, [cinematic, cineKey]);
   // The paused chip's countdown: one update a second, only while paused.
   useEffect(() => {
@@ -1168,6 +1251,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         <span className="graph-3d-time">{when}</span>
         <button type="button" aria-pressed={replay.cursor === null} onClick={() => sceneRef.current?.goLive()}>Live</button>
       </div>
+      <ActivityLog rows={replay.cursor === null ? log.live : log.replay} replay={replay.cursor !== null} notes={notes} open={logOpen} onOpen={setLogOpen}
+        cinematic={cinematic} onPick={path => { onSelect(path); flyRef.current?.(path); }} />
     </div>
   );
 }
