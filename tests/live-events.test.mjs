@@ -188,3 +188,33 @@ test('SSE retries stateDir watcher after delayed creation and emits usage events
   req.destroy();
   res.destroy();
 });
+
+test('SSE usage events follow committed writes, not SQLite sidecar churn from reads', { timeout: 10000 }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-sse-usage-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const config = { vault: path.join(root, 'vault'), backupDir: path.join(root, 'backups'), configPath: path.join(root, 'config.json'), projects: [], port: 0 };
+  const stateDir = path.join(root, '.state');
+  await fs.mkdir(path.join(config.vault, 'Owner'), { recursive: true });
+  await fs.mkdir(stateDir, { recursive: true });
+  await fs.writeFile(config.configPath, JSON.stringify({ vault: config.vault, backupDir: config.backupDir }));
+  const server = createServer(config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }));
+  const { req, res } = await openSse(server.address().port, '/api/events');
+  t.after(() => { req.destroy(); res.destroy(); });
+  res.setEncoding('utf8');
+  let buffer = '';
+  res.on('data', chunk => { buffer += chunk; });
+  const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
+  await settle(300);
+
+  await fs.writeFile(path.join(stateDir, 'usage-0123456789abcdef.sqlite-wal'), 'x');
+  await fs.writeFile(path.join(stateDir, 'usage-0123456789abcdef.sqlite-shm'), 'x');
+  await fs.rm(path.join(stateDir, 'usage-0123456789abcdef.sqlite-wal'));
+  await settle(900);
+  assert.doesNotMatch(buffer, /event: usage/);
+
+  await fs.writeFile(path.join(stateDir, 'usage-0123456789abcdef.sqlite'), 'x');
+  await settle(900);
+  assert.match(buffer, /event: usage/);
+});

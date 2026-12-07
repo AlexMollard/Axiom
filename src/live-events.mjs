@@ -58,7 +58,9 @@ export function createEventHub(config) {
   function scheduleUsage(filename) {
     if (closed) return;
     const rel = normalizeRel(filename);
-    if (rel && !rel.startsWith('usage-')) return;
+    // Only a committed write changes the main database (on checkpoint); SQLite creates and deletes
+    // -wal/-shm on every connection, reads included, which would make each refresh look like new usage.
+    if (rel && rel !== 'usage-resync' && !/^usage-[0-9a-f]+\.sqlite$/.test(rel)) return;
     clearTimeout(usageTimer);
     usageTimer = setTimeout(() => {
       if (closed || clients.size === 0) return;
