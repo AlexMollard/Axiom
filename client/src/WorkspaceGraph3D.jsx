@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
-import { AdditiveBlending, CanvasTexture, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from 'three';
+import { AdditiveBlending, AmbientLight, CanvasTexture, Color, DirectionalLight, Group, Mesh, MeshLambertMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from 'three';
 import { Pause, Play } from 'lucide-react';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
@@ -9,10 +9,14 @@ import { workspaceColor } from './workspace-colors.mjs';
 const DAY = 86400000;
 // One colour per usage source; every MCP client reports as `mcp`. Agent writes are logged with
 // their source; WRITE_COLOR is only for vault changes no agent logged (Obsidian, other editors).
-export const AGENT_COLORS = { claude: '#dd8f68', omp: '#8aa3ab', cli: '#97b18d', copilot: '#a992b3', mcp: '#c9a87c' };
+export const AGENT_COLORS = { claude: '#dd8f68', omp: '#6a9fd8', cli: '#97b18d', copilot: '#a992b3', mcp: '#c9a87c' };
 const WRITE_COLOR = '#f0f0ef';
-// Search results are a softer, wider, slower pulse than reads and writes.
-const PULSES = { read: [1600, 1.8, 0.9], context: [1600, 1.8, 0.9], write: [1600, 1.8, 0.9], excerpt: [2600, 3.5, 0.45] };
+// Live bursts: ms, how far the ring grows, and its starting opacity. Search results are softer, wider and slower.
+const PULSES = { read: [1400, 2.2, 1], context: [1400, 2.2, 1], write: [1400, 2.2, 1], excerpt: [2400, 3, 0.5] };
+// Ring sprite size per unit of node radius: puts the ring just outside the sphere.
+const RING = 3.4;
+// Links: none selected, touching the selected note, and the rest while something is selected.
+const LINK = '#6b6b69', LINK_ON = '#f0efec', LINK_OFF = '#3a3a39';
 // Orbs: trail dots, ms of quiet before fading, fade ms, and the most queued visits.
 const TRAIL = 12, ORB_IDLE = 15000, ORB_FADE = 3000, ORB_QUEUE = 24;
 // How many hubs get labels, label height as a share of the view, and the workspace pull strength.
@@ -22,18 +26,32 @@ const SETTLE = 1000;
 const escapeHtml =text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
 
-function haloTexture() {
+// White sprite textures, tinted per use.
+function canvasTexture(draw) {
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  gradient.addColorStop(0, 'rgba(255,255,255,1)');
-  gradient.addColorStop(0.35, 'rgba(255,255,255,0.35)');
-  gradient.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 64, 64);
+  canvas.width = canvas.height = 128;
+  draw(canvas.getContext('2d'));
   return new CanvasTexture(canvas);
 }
+// A thin ring with a slightly soft edge: agent ring, live burst and selection.
+const ringTexture = () => canvasTexture(ctx => {
+  ctx.strokeStyle = ctx.shadowColor = '#fff';
+  ctx.lineWidth = 6;
+  ctx.shadowBlur = 2;
+  ctx.beginPath();
+  ctx.arc(64, 64, 52, 0, 2 * Math.PI);
+  ctx.stroke();
+});
+// A solid core with a tight glow: orbs and their trails.
+const dotTexture = () => canvasTexture(ctx => {
+  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.28, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.4, 'rgba(255,255,255,0.3)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 128, 128);
+});
 
 // A canvas-texture name tag that keeps a readable on-screen size at any zoom and draws over spheres.
 function labelSprite(title) {
@@ -81,8 +99,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   useEffect(() => {
     const mount = mountRef.current;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const texture = haloTexture();
-    const base = new Color('#8a8a88'), picked = new Color('#f3b896'), white = new Color('#ffffff');
+    const ring = ringTexture(), dot = dotTexture();
+    const base = new Color('#8a8a88'), white = new Color('#ffffff');
     const activity = new Map(); // path -> { at, source, kind }
     let heat = new Map(); // path -> uses in the selected window
     const pulses = new Map(); // path -> { start, kind, color }
@@ -94,28 +112,35 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const hubList = [...data.nodes].sort((a, b) => b.degree - a.degree).slice(0, HUB_LABELS).filter(node => node.degree >= 3);
     const hubs = new Set(hubList.map(node => node.path));
 
-    const halo = () => {
-      const sprite = new Sprite(new SpriteMaterial({ map: texture, blending: AdditiveBlending, depthWrite: false, transparent: true, opacity: 0 }));
+    const ringSprite = () => {
+      const sprite = new Sprite(new SpriteMaterial({ map: ring, depthWrite: false, transparent: true }));
       sprite.visible = false;
-      sprite.raycast = () => {}; // halos must not steal hover/click from the node
+      sprite.raycast = () => {}; // rings must not steal hover/click from the node
       return sprite;
     };
-    // One unit sphere, scaled per node. three-forcegraph disposes it when it drops a node; that only frees GPU
-    // buffers, which three re-uploads on the next draw.
+    // One unit sphere and ring texture shared by every node. three-forcegraph disposes them when it drops a
+    // node; that only frees GPU copies, which three re-uploads on the next draw.
     const unitSphere = new SphereGeometry(1, 16, 12);
     const nodeObject = node => {
       const radius = 2 + Math.sqrt(node.degree || 0);
-      const sphere = new Mesh(unitSphere, new MeshBasicMaterial({ color: base, transparent: true }));
+      const sphere = new Mesh(unitSphere, new MeshLambertMaterial({ color: base, transparent: true }));
       sphere.scale.setScalar(radius);
       const group = new Group();
-      group.add(sphere, halo(), halo());
+      group.add(sphere, ringSprite(), ringSprite(), ringSprite());
       // Children of the node object, so three-forcegraph disposes them (material and canvas texture) with it.
       const label = hubs.has(node.path) ? labelSprite(node.title) : null;
       if (label) group.add(label);
-      node.view = { radius, size: radius, sphere, glow: group.children[1], pulse: group.children[2], label };
+      const [, agent, burst, mark] = group.children;
+      node.view = { radius, size: radius, sphere, agent, burst, mark, label };
       byPath.set(node.path, node);
       return group;
     };
+
+    const linkColor = link => {
+      const pick = latest.current.selected;
+      return !pick ? LINK : link.source.path === pick || link.target.path === pick ? LINK_ON : LINK_OFF;
+    };
+    let linkPick = latest.current.selected; // the selection the link colours were last drawn for
 
     const fg = ForceGraph3D({ rendererConfig: { alpha: true, antialias: true } })(mount)
       .backgroundColor('rgba(0,0,0,0)')
@@ -126,10 +151,17 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const [glows, at] = shown(), act = glows.get(node.path);
         return `${escapeHtml(node.title)}${act ? ` · ${act.source} ${act.kind} ${ago(at - act.at)}` : ''}`;
       })
-      .linkColor(() => '#dd8f68')
-      .linkOpacity(0.3) // no linkWidth: 1px lines instead of a cylinder mesh per link
+      .linkColor(linkColor)
+      .linkOpacity(0.6) // no linkWidth: 1px lines instead of a cylinder mesh per link
       .onBackgroundClick(() => latest.current.onSelect(null));
     fg.renderer().setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    // Soft fill plus a light from just above and left of the camera, so spheres always read as round.
+    const headlight = new DirectionalLight(0xffffff, 0.9 * Math.PI);
+    headlight.position.set(-0.4, 0.5, 0);
+    headlight.target.position.set(0, 0, -1);
+    fg.camera().add(headlight, headlight.target);
+    fg.scene().add(fg.camera()); // a camera's children only light the scene when the camera is in it
+    fg.lights([new AmbientLight(0xffffff, 0.5 * Math.PI)]);
 
     // A gentle pull toward each workspace's centre, so workspaces read as regions without overriding links.
     fg.d3Force('cluster', alpha => {
@@ -157,34 +189,38 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     });
 
     const colorOf = act => AGENT_COLORS[act.source] || WRITE_COLOR;
-    // Replay: `cursor` is the replayed time (null when live), and the glow is the log as of it.
+    // Replay: `cursor` is the replayed time (null when live), and the rings show the log as of it.
     let cursor = null, playing = false, speed = 1, lastStep = 0, lastReport = 0, replayGlow = new Map();
     const shown = () => (cursor === null ? [activity, Date.now()] : [replayGlow, cursor]);
     const paint = () => {
       const { selected: pick, spotlight: ws, term: query } = latest.current;
       const [glows, at] = shown();
       const hottest = Math.log1p(Math.max(0, ...heat.values()));
+      // One meaning per channel: colour = workspace, size = uses in the window, ring = last agent.
       for (const node of data.nodes) {
-        const { sphere, glow, label } = node.view || {};
+        const { sphere, agent, mark, label } = node.view || {};
         if (!sphere) continue;
         const lit = (!ws || node.ws === ws) && (!query || node._search.includes(query));
-        // Log scale, so one hot note does not flatten everything else to grey.
+        // Log scale, so one hot note does not flatten everything else to the minimum size.
         const warmth = hottest ? Math.log1p(heat.get(node.path) || 0) / hottest : 0;
-        node.view.size = node.view.radius * (1 + 0.9 * warmth);
-        sphere.scale.setScalar(node.view.size);
-        // Brighten rather than whiten, so hot notes keep their workspace hue.
-        sphere.material.color.copy(node.path === pick ? picked : tintOf(node.ws)).multiplyScalar(1 + 0.8 * warmth);
+        const size = node.view.size = node.view.radius * (1 + 0.9 * warmth);
+        sphere.scale.setScalar(size);
+        sphere.material.color.copy(tintOf(node.ws));
+        sphere.material.emissive.setScalar(node.path === pick ? 0.2 : 0);
         sphere.material.opacity = lit ? 1 : 0.15;
-        if (label) { label.position.y = node.view.size + 3; label.material.opacity = lit ? 1 : 0.2; }
+        mark.visible = node.path === pick; // a white ring outside the agent ring
+        mark.scale.setScalar(size * RING * 1.3);
+        if (label) { label.position.y = size + 3; label.material.opacity = lit ? 1 : 0.2; }
         const act = glows.get(node.path);
-        const age = act ? 1 - (at - act.at) / (7 * DAY) : 0; // recency glow fades over a week
-        glow.visible = age > 0 && lit;
-        if (glow.visible) {
-          glow.material.color.set(colorOf(act));
-          glow.material.opacity = 0.2 + 0.6 * age;
-          glow.scale.setScalar(node.view.size * 7);
+        const age = act ? 1 - (at - act.at) / (7 * DAY) : 0; // the ring fades over a week
+        agent.visible = age > 0 && lit;
+        if (agent.visible) {
+          agent.material.color.set(colorOf(act));
+          agent.material.opacity = 0.3 + 0.7 * age;
+          agent.scale.setScalar(size * RING);
         }
       }
+      if (pick !== linkPick) { linkPick = pick; fg.linkColor(linkColor); } // re-colours the links
       wake();
     };
     const used = node => !latest.current.usedOnly || heat.has(node.path);
@@ -208,11 +244,11 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     };
     const makeOrb = source => {
       const color = new Color(AGENT_COLORS[source] || WRITE_COLOR);
-      // A whiter core than the recency glow, so the moving body reads as distinct from lit notes.
-      const sprite = glowSprite(new SpriteMaterial({ map: texture, color: color.clone().lerp(white, 0.45), blending: AdditiveBlending, depthWrite: false, transparent: true }), 13);
+      // A small bright core with a tight glow, whiter than the agent's ring so the moving body stands out.
+      const sprite = glowSprite(new SpriteMaterial({ map: dot, color: color.clone().lerp(white, 0.35), blending: AdditiveBlending, depthWrite: false, transparent: true }), 8);
       // The trail is a comet of shrinking dots on recent positions; WebGL lines are always 1px.
-      const trailMaterial = new SpriteMaterial({ map: texture, color, blending: AdditiveBlending, depthWrite: false, transparent: true });
-      const dots = Array.from({ length: TRAIL }, (_, i) => glowSprite(trailMaterial, 9 * (1 - i / TRAIL)));
+      const trailMaterial = new SpriteMaterial({ map: dot, color, blending: AdditiveBlending, depthWrite: false, transparent: true });
+      const dots = Array.from({ length: TRAIL }, (_, i) => glowSprite(trailMaterial, 6 * (1 - i / TRAIL)));
       for (const dot of dots) dot.visible = false;
       fg.scene().add(sprite, ...dots);
       return { sprite, dots, history: [], queue: [], leg: null, pos: null, idleSince: 0 };
@@ -280,12 +316,12 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const view = byPath.get(path)?.view;
         const [duration, spread, strength] = PULSES[p.kind];
         const t = (now - p.start) / duration;
-        if (!view || t >= 1) { if (view) view.pulse.visible = false; pulses.delete(path); continue; }
-        view.pulse.visible = true;
-        view.pulse.material.color.set(p.color);
-        // Reduced motion: a steady highlight instead of an expanding, fading ring.
-        view.pulse.scale.setScalar(view.size * (reduced ? 9 : 7 * (1 + (spread - 1) * t)));
-        view.pulse.material.opacity = reduced ? strength : strength * (1 - t);
+        if (!view || t >= 1) { if (view) view.burst.visible = false; pulses.delete(path); continue; }
+        view.burst.visible = true;
+        view.burst.material.color.set(p.color);
+        // The agent ring expanding and fading; reduced motion: a steady ring just outside it.
+        view.burst.scale.setScalar(view.size * RING * (reduced ? 1.15 : 1 + (spread - 1) * t));
+        view.burst.material.opacity = reduced ? strength : strength * (1 - t);
       }
       let busy = playing || pulses.size > 0;
       for (const orb of orbs.values()) busy = stepOrb(orb, now) || busy;
@@ -355,7 +391,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const remember = (path, act) => { if (!(activity.get(path)?.at > act.at)) activity.set(path, act); };
     const absorb = (body, live) => {
       if (disposed || !body?.healthy) return;
-      // `activity` (last use per note, older than the log) seeds the glow; `events` drive pulses.
+      // `activity` (last use per note, older than the log) seeds the rings; `events` drive bursts.
       for (const item of body.activity) remember(item.path, { at: Date.parse(item.at), source: item.source, kind: item.kind });
       for (const item of body.events) {
         const event = { path: item.path, at: Date.parse(item.at), source: item.source, kind: item.kind };
@@ -399,7 +435,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     flyRef.current = path => {
       const node = byPath.get(path);
       if (!node || node.x === undefined) return;
-      const dist = 90, ratio = 1 + dist / Math.hypot(node.x, node.y, node.z || 1);
+      const dist = Math.max(90, node.view.size * 10), ratio = 1 + dist / Math.hypot(node.x, node.y, node.z || 1); // keeps a big note's rings in view
       flyingUntil = performance.now() + (reduced ? 0 : 700);
       fg.cameraPosition({ x: node.x * ratio, y: node.y * ratio, z: (node.z || 0) * ratio }, node, reduced ? 0 : 700);
       wake();
@@ -459,7 +495,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const renderer = fg.renderer();
       fg._destructor();
       renderer.forceContextLoss();
-      texture.dispose();
+      ring.dispose();
+      dot.dispose();
       unitSphere.dispose();
       mount.replaceChildren();
     };
@@ -504,11 +541,14 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
             <input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow selected
           </label>
         </div>
-        <ul className="graph-3d-legend" aria-label="Agent colours">
-          {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
-            <li key={name}><span className="graph-legend-dot" style={{ backgroundColor: color }} />{name === 'write' ? 'external write' : name}</li>
-          ))}
-        </ul>
+        <div className="graph-3d-key">
+          <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now</p>
+          <ul aria-label="Agent ring colours">
+            {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
+              <li key={name}><span className="graph-3d-ring" style={{ color }} />{name === 'write' ? 'unlogged change' : name}</li>
+            ))}
+          </ul>
+        </div>
       </div>
       <div className="graph-3d-timeline" role="group" aria-label="Activity replay">
         <button type="button" aria-label={replay.playing ? 'Pause replay' : 'Play replay'} onClick={() => (replay.playing ? sceneRef.current?.pause() : sceneRef.current?.play(speed))}>
