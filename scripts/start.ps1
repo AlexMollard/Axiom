@@ -17,6 +17,8 @@ $identity = $identityJson | ConvertFrom-Json
 $ConfigPath = $identity.path
 $hash = $identity.hash
 $state = Join-Path (Join-Path (Split-Path -Parent $ConfigPath) '.state') "runtime-$hash"
+# A working directory inside the install folder blocks Velopack from renaming it during Setup.
+$workDir = Split-Path -Parent $ConfigPath
 trap {
   if ($Health -or $TaskLaunch) {
     try {
@@ -37,7 +39,7 @@ $server = Join-Path $root 'src/server.mjs'
 $quotedConfig = '"' + $ConfigPath + '"'
 $serverArgument = '"' + $server + '" ' + $quotedConfig
 if ($TaskLaunch) {
-  Start-Process -FilePath $node -ArgumentList $serverArgument -WorkingDirectory $root -WindowStyle Hidden | Out-Null
+  Start-Process -FilePath $node -ArgumentList $serverArgument -WorkingDirectory $workDir -WindowStyle Hidden | Out-Null
   return
 }
 $failureFile = Join-Path $state 'health-failures.txt'
@@ -107,11 +109,11 @@ if ($Register -or ($TakeOver -and ($serverTask -or $healthTask))) {
   # Use the current interactive account without elevation.
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -Priority 5 -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-  $action = New-ScheduledTaskAction -Execute $taskHost -Argument $launchArgument -WorkingDirectory $root
+  $action = New-ScheduledTaskAction -Execute $taskHost -Argument $launchArgument -WorkingDirectory $workDir
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
   $healthSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-  $healthAction = New-ScheduledTaskAction -Execute $taskHost -Argument $healthArgument -WorkingDirectory $root
+  $healthAction = New-ScheduledTaskAction -Execute $taskHost -Argument $healthArgument -WorkingDirectory $workDir
   $healthTrigger = New-ScheduledTaskTrigger -Once -At ([DateTime]::Now.AddMinutes(3)) -RepetitionInterval (New-TimeSpan -Minutes 3)
   Register-ScheduledTask -TaskName $healthName -Action $healthAction -Trigger $healthTrigger -Settings $healthSettings -Principal $principal -Force | Out-Null
   $serverTask = OwnedTask $taskName $taskHost $launchArgument
@@ -236,7 +238,7 @@ if (-not $owner) {
     # A running task may already be in its scheduler-controlled restart delay.
     if ((Get-ScheduledTask -TaskName $taskName).State -ne 'Running') { Start-ScheduledTask -TaskName $taskName }
   } else {
-    Start-Process -FilePath $node -ArgumentList ('"' + $server + '" ' + $quotedConfig) -WorkingDirectory $root -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath $node -ArgumentList ('"' + $server + '" ' + $quotedConfig) -WorkingDirectory $workDir -WindowStyle Hidden | Out-Null
   }
   $deadline = [DateTime]::UtcNow.AddSeconds(80)
   do { Start-Sleep -Milliseconds 250; $owner = Listener } while (-not $owner -and [DateTime]::UtcNow -lt $deadline)

@@ -290,7 +290,7 @@ impl BackendManager {
             }
             cmd.arg("-ConfigPath")
                 .arg(&self.config_path)
-                .current_dir(&app_root)
+                .current_dir(self.config_path.parent().unwrap_or(app_root.as_path()))
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -338,7 +338,7 @@ impl BackendManager {
         }
         let mut cmd = Command::new(find_node_binary());
         cmd.arg(&script)
-            .current_dir(&app_root)
+            .current_dir(self.config_path.parent().unwrap_or(app_root.as_path()))
             .env("AXIOM_CONFIG", &self.config_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -503,7 +503,7 @@ impl BackendManager {
         let mut cmd = Command::new(&node);
         cmd.arg(&server_script)
             .arg(&self.config_path)
-            .current_dir(&app_root)
+            .current_dir(self.config_path.parent().unwrap_or(app_root.as_path()))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

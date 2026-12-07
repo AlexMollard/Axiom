@@ -48,6 +48,20 @@ use the endpoint shown for the account in Azure.
 
 The published Setup executable is the native Velopack installer with Axiom's package manifest, icon and splash metadata. Command-line arguments, including `--silent` and `--installto`, use Velopack directly. In-app updates request a graceful authenticated backend shutdown before applying the package.
 
+Installing over a running Axiom works like this:
+
+- Velopack replaces an install by renaming `%LOCALAPPDATA%\AxiomDesktop`. It stops only executables inside that folder, and it runs no Axiom code before the rename.
+- Any process whose working directory is inside the folder blocks the rename, and Setup fails with `Access is denied`. For that reason, the service, the scheduled tasks and the desktop shell's helper scripts run from the configuration folder instead.
+- The service (`src/server.mjs`) and MCP server (`integrations/mcp.mjs`) watch the package's `sq.version` marker. When the install is replaced they exit within a few seconds, so stale code never runs against the new files.
+- The health task, or opening Axiom, then starts the new service.
+- An MCP server started by another harness, such as GitHub Copilot or Claude Code, also exits. That client shows the Axiom server as disconnected until the client restarts or reconnects its MCP servers. This is deliberate: an old server process would otherwise keep serving tool calls from deleted code.
+- `npm run desktop:install`, `scripts/install.mjs` and `node scripts/desktop-installer.mjs run-setup <Setup.exe>` do more before running Setup:
+  - They pause this installation's scheduled tasks, so the health task cannot restart the service mid-install.
+  - They stop every `node.exe` whose entry script is inside the install folder. Other Node processes are left alone.
+  - After Setup, they resume the tasks and restart the service.
+- These callers are also how to upgrade from 1.3.20 or earlier. Those versions start the service with its working directory inside the install folder, so a bare double-clicked Setup can still fail against them until the service is stopped.
+- Scheduled tasks registered before this change keep their old working directory until they are registered again (`scripts/start.ps1 -Register`). A health check that runs during Setup's four-second rename retry can still collide with Setup.
+
 ### Forking
 
 The update feed, release URLs and app identity are hard-coded to `AlexMollard/Axiom`. A fork must change:

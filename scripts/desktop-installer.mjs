@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
 
 export const DEFAULT_GITHUB_REPO = 'AlexMollard/Axiom';
 
@@ -139,12 +140,84 @@ export async function downloadLatestDesktopInstaller(
   }
 }
 
-export function defaultRunInstaller(setupPath) {
+export function runSilentSetup(setupPath) {
   return spawnSync(setupPath, ['--silent'], {
     cwd: path.dirname(setupPath),
     encoding: 'utf8',
     windowsHide: true,
   });
+}
+
+const win = path.win32;
+const isInside = (candidate, dir) => win.resolve(candidate).toLowerCase().startsWith(win.resolve(dir).toLowerCase() + '\\');
+const psQuote = value => `'${String(value).replaceAll("'", "''")}'`;
+
+// Node's entry script is the first argument after the executable that is not a flag.
+export function nodeScriptPath(commandLine) {
+  const tokens = [...String(commandLine || '').matchAll(/"([^"]*)"|(\S+)/g)].map(match => match[1] ?? match[2]);
+  return tokens.slice(1).find(token => !token.startsWith('-')) ?? null;
+}
+
+// Velopack's Setup stops only executables inside the install folder, never node.exe running Axiom's scripts from it.
+export function selectAxiomNodeProcesses(processes, installDir) {
+  return processes.filter(process => {
+    const script = nodeScriptPath(process.CommandLine);
+    return Boolean(script) && win.isAbsolute(script) && isInside(script, installDir);
+  });
+}
+
+// The service and health tasks run this installation's start.ps1; the health task restarts a stopped service.
+export function selectAxiomTasks(tasks, installDir) {
+  const startScript = win.join(win.resolve(installDir), 'current', 'scripts', 'start.ps1').toLowerCase();
+  return tasks.filter(task => String(task.Arguments || '').replaceAll('/', '\\').toLowerCase().includes(startScript));
+}
+
+function runPowerShell(script) {
+  // Errors stop the script; a suppressed error (-ErrorAction SilentlyContinue) must not turn the exit code to 1.
+  const wrapped = `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'\n${script}\nexit 0`;
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(wrapped, 'utf16le').toString('base64')], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error(`PowerShell failed: ${(result.error?.message || result.stderr || result.stdout || '').trim()}`);
+  }
+  return result.stdout.trim() ? JSON.parse(result.stdout) : null;
+}
+
+const LIST_TASKS = `ConvertTo-Json -Compress -InputObject @(Get-ScheduledTask -TaskName 'Axiom-*' -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ TaskName = $_.TaskName; TaskPath = $_.TaskPath; State = "$($_.State)"; Arguments = (@($_.Actions | ForEach-Object Arguments) -join ' ') } })`;
+const LIST_NODE = `ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Select-Object ProcessId, CommandLine)`;
+const eachTask = (tasks, body) => tasks.map(task => `$n = ${psQuote(task.TaskName)}; $p = ${psQuote(task.TaskPath)}; ${body}`).join('\n');
+
+export function runSetupStoppingAxiom(setupPath, {
+  installDir = detectInstalledDesktop().installDir,
+  powershell = runPowerShell,
+  runSetup = runSilentSetup,
+} = {}) {
+  // Leave tasks the user disabled alone, before and after Setup.
+  const tasks = selectAxiomTasks([].concat(powershell(LIST_TASKS) ?? []), installDir).filter(task => task.State !== 'Disabled');
+  let stopped = [];
+  try {
+    if (tasks.length) {
+      powershell(eachTask(tasks, 'Disable-ScheduledTask -TaskName $n -TaskPath $p | Out-Null; Stop-ScheduledTask -TaskName $n -TaskPath $p'));
+    }
+    stopped = selectAxiomNodeProcesses([].concat(powershell(LIST_NODE) ?? []), installDir);
+    if (stopped.length) {
+      const ids = stopped.map(process => Number(process.ProcessId)).join(',');
+      powershell(`Stop-Process -Id ${ids} -Force -ErrorAction SilentlyContinue; Wait-Process -Id ${ids} -Timeout 15 -ErrorAction SilentlyContinue`);
+    }
+    return runSetup(setupPath);
+  } finally {
+    if (tasks.length) {
+      const stoppedService = stopped.some(process => /[\\/]src[\\/]server\.mjs$/i.test(nodeScriptPath(process.CommandLine)));
+      const restart = stoppedService ? 'if ((Get-ScheduledTask -TaskName $n -TaskPath $p).Actions.Arguments -match " -TaskLaunch ") { Start-ScheduledTask -TaskName $n -TaskPath $p }' : '';
+      try {
+        powershell(eachTask(tasks, `Enable-ScheduledTask -TaskName $n -TaskPath $p | Out-Null; ${restart}`));
+      } catch (error) {
+        throw new Error(`Re-enable the scheduled tasks ${tasks.map(task => task.TaskName).join(', ')} in Task Scheduler: ${error.message}`);
+      }
+    }
+  }
 }
 
 export async function installDesktopApp({
@@ -155,7 +228,7 @@ export async function installDesktopApp({
   homeDir = os.homedir(),
   tmpDir = os.tmpdir(),
   repo = DEFAULT_GITHUB_REPO,
-  runInstaller = defaultRunInstaller,
+  runInstaller = runSetupStoppingAxiom,
   downloader = downloadLatestDesktopInstaller,
 } = {}) {
   const skipCheck = shouldSkipDesktopInstall({platform, skipFlag, env, homeDir, tmpDir});
@@ -183,7 +256,7 @@ export async function installDesktopApp({
 
   const before = detectInstalledDesktop({env, homeDir});
   try {
-    const result = runInstaller(setupPath);
+    const result = runInstaller(setupPath, {installDir: before.installDir});
     if (result.error) {
       throw new Error(`Failed to execute desktop installer (${setupPath}): ${result.error.message}`);
     }
@@ -205,4 +278,12 @@ export async function installDesktopApp({
       await fsp.rm(cleanupDir, {recursive: true, force: true}).catch(() => {});
     }
   }
+}
+
+// pack-desktop.ps1 -Install: node scripts/desktop-installer.mjs run-setup <Setup.exe>
+// realpathSync (not .native) matches how Node resolves the entry module, including 8.3 short paths.
+if (process.argv[2] === 'run-setup' && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+  const result = runSetupStoppingAxiom(path.resolve(process.argv[3]));
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
 }

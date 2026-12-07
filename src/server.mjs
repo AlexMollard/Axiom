@@ -1,7 +1,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import { readFile, stat } from 'node:fs/promises';
-import { mkdirSync, readFileSync, writeFileSync, appendFileSync, statSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync, statSync, realpathSync, existsSync, watchFile } from 'node:fs';
 import os from 'node:os';
 import { format } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -454,6 +454,11 @@ if (isEntrypoint) {
   server.once('axiom-shutdown', () => {
     shutdownRequested = true;
     shutdownHandler?.('API');
+  });
+  // Velopack replaces a packaged install by renaming its folder; stale code must not keep serving.
+  const installMarker = new URL('../sq.version', import.meta.url);
+  if (existsSync(installMarker)) watchFile(installMarker, { persistent: false, interval: 2000, bigint: true }, (now, before) => {
+    if (now.ino !== before.ino) shutdownHandler ? shutdownHandler('install replaced') : process.exit(0);
   });
   // The HTTP socket also rejects a conflicting listener on the configured port.
   await new Promise((resolve, reject) => {

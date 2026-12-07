@@ -239,8 +239,10 @@ pub fn desktop_open_in_vscode(
         let program = find_vscode_binary().ok_or_else(|| {
             "Could not find VS Code or VS Code Insiders executable on this system.".to_string()
         })?;
+        // A fresh VS Code would otherwise inherit axiom.exe's cwd and block Setup from renaming the install folder.
         std::process::Command::new(&program)
             .arg(&full)
+            .current_dir(&state.backend.vault_path)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Could not launch VS Code: {e}"))?;

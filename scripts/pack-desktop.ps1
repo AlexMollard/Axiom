@@ -172,10 +172,10 @@ try {
     if (-not (Test-Path -LiteralPath $setupExe -PathType Leaf)) {
       throw "Missing setup executable at $setupExe"
     }
-    Write-Output 'Installing AxiomDesktop silently...'
-    $proc = Start-Process -FilePath $setupExe -ArgumentList '--silent' -Wait -PassThru
-    if ($proc.ExitCode -ne 0) {
-      throw "Setup installer exited with code $($proc.ExitCode)"
+    Write-Output 'Stopping Axiom services and installing AxiomDesktop silently...'
+    & node (Join-Path $root 'scripts\desktop-installer.mjs') run-setup $setupExe
+    if ($LASTEXITCODE -ne 0) {
+      throw "Setup installer exited with code $LASTEXITCODE"
     }
     Write-Output "Installed AxiomDesktop into $env:LOCALAPPDATA\AxiomDesktop"
   }

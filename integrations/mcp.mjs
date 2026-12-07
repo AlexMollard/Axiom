@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
+import {existsSync, watchFile} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -93,6 +94,10 @@ function options(argv) {
 
 const entryPath = process.argv[1] && await fs.realpath(process.argv[1]).catch(() => null);
 if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
-  try { await startMcp(options(process.argv.slice(2))); }
-  catch (error) { console.error(error.message); process.exitCode = 1; }
+  try {
+    await startMcp(options(process.argv.slice(2)));
+    // Velopack replaces a packaged install by renaming its folder; exit rather than run stale code. The client reconnects when it restarts.
+    const installMarker = new URL('../sq.version', import.meta.url);
+    if (existsSync(installMarker)) watchFile(installMarker, {persistent: false, interval: 2000, bigint: true}, (now, before) => { if (now.ino !== before.ino) process.exit(0); });
+  } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
