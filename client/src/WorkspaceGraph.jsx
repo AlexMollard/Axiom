@@ -2,32 +2,13 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useStat
 import { createGraphSimulation } from './graph-physics.mjs';
 import { ZoomIn, ZoomOut, Maximize, Search, ExternalLink, Columns2 } from 'lucide-react';
 import OpenInMenu from './OpenInMenu.jsx';
+import { workspaceColor } from './workspace-colors.mjs';
 import './Graph.css';
 
 const WorkspaceGraph3D = lazy(() => import('./WorkspaceGraph3D.jsx'));
 
 const clamp = value => Math.max(0.12, Math.min(5, value));
 const noteUrl = path => '/?note=' + encodeURIComponent(path);
-
-const workspacePalette = [
-  '#dd8f68',
-  '#8aa3ab',
-  '#97b18d',
-  '#c9a87c',
-  '#a992b3',
-  '#c88a8a',
-  '#89a79d',
-  '#b49a84',
-];
-
-function workspaceColor(id) {
-  if (!id || id === 'global') return '#dd8f68';
-  if (id === 'personal') return '#89a79d';
-  if (id === '__unmapped') return '#949492';
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
-  return workspacePalette[hash % workspacePalette.length];
-}
 
 function makeGraph(data, isolates, references) {
   const candidates = data.nodes.filter(node => references || !node.external);

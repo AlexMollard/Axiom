@@ -95,6 +95,8 @@ Each active agent appears as a glowing orb in its colour that flies to the notes
 
 The timeline under the graph replays the log for the current window (the last 24 hours, or seven days for the longer windows, since the log keeps seven days). Drag it to see the glow as of that moment, or press play at 1×, 10× or 60×; quiet stretches are skipped, and replay drives the same orbs and pulses. While you scrub or replay, live activity waits and plays when you press **Live** or the replay catches up with now.
 
+Notes are tinted in a muted version of their workspace colour from the 2D view, while agents keep the bright colours. A gentle pull groups each workspace into its own region, and the biggest hubs carry name labels; a label that would overlap a bigger hub's label is hidden until the view changes. **Follow selected** keeps the camera on the selected note while the layout moves it.
+
 **Usage in** (24 hours, 7 days or 30 days) sizes and brightens each note by how often it was used in that window, on a log scale. **Used only** hides notes with no use in the window. Counts come from `GET /api/heat?window=24h|7d|30d`: deliveries from the daily receipts, which count whole UTC days (so 24 hours covers today and yesterday), plus agent writes from the seven-day log, so writes older than seven days do not count towards 30 days.
 
 ## Clean up notes

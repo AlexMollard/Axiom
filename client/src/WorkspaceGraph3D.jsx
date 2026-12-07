@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
-import { AdditiveBlending, CanvasTexture, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, SpriteMaterial } from 'three';
+import { AdditiveBlending, CanvasTexture, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from 'three';
 import { Pause, Play } from 'lucide-react';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
+import { workspaceColor } from './workspace-colors.mjs';
 
 const DAY = 86400000;
 // One colour per usage source; every MCP client reports as `mcp`. Agent writes are logged with
@@ -14,6 +15,8 @@ const WRITE_COLOR = '#f0f0ef';
 const PULSES = { read: [1600, 1.8, 0.9], context: [1600, 1.8, 0.9], write: [1600, 1.8, 0.9], excerpt: [2600, 3.5, 0.45] };
 // Orbs: trail dots, ms of quiet before fading, fade ms, and the most queued visits.
 const TRAIL = 12, ORB_IDLE = 15000, ORB_FADE = 3000, ORB_QUEUE = 24;
+// How many hubs get labels, label height as a share of the view, and the workspace pull strength.
+const HUB_LABELS = 8, LABEL_HEIGHT = 0.045, CLUSTER_PULL = 0.08;
 const escapeHtml =text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
 
@@ -30,6 +33,31 @@ function haloTexture() {
   return new CanvasTexture(canvas);
 }
 
+// A canvas-texture name tag that keeps a readable on-screen size at any zoom and draws over spheres.
+function labelSprite(title) {
+  const text = title.length > 28 ? `${title.slice(0, 27)}…` : title;
+  const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d'), font = '600 32px "Manrope Variable", sans-serif';
+  ctx.font = font;
+  canvas.width = Math.ceil(ctx.measureText(text).width) + 16;
+  canvas.height = 44;
+  ctx.font = font; // resizing the canvas resets its context state
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#171717';
+  ctx.strokeText(text, 8, 22);
+  ctx.fillStyle = '#f0f0ef';
+  ctx.fillText(text, 8, 22);
+  const map = new CanvasTexture(canvas);
+  map.colorSpace = SRGBColorSpace;
+  const sprite = new Sprite(new SpriteMaterial({ map, sizeAttenuation: false, depthTest: false, transparent: true }));
+  sprite.scale.set((LABEL_HEIGHT * canvas.width) / canvas.height, LABEL_HEIGHT, 1);
+  sprite.center.set(0.5, 0); // sits above its node
+  sprite.renderOrder = 1;
+  sprite.raycast = () => {};
+  return sprite;
+}
+
 export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit }) {
   const mountRef = useRef(null);
   const latest = useRef({});
@@ -39,7 +67,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const [usedOnly, setUsedOnly] = useState(false);
   const [replay, setReplay] = useState({ cursor: null, playing: false });
   const [speed, setSpeed] = useState(10);
-  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, onReplay: setReplay };
+  const [follow, setFollow] = useState(false);
+  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, onReplay: setReplay };
 
   // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
   const data = useMemo(() => ({
@@ -57,6 +86,11 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const pulses = new Map(); // path -> { start, kind, color }
     const byPath = new Map();
     let frame = 0, disposed = false;
+    // Muted workspace tints keep the bright colours for agents; the biggest hubs get name labels.
+    const tints = new Map();
+    const tintOf = ws => tints.get(ws) ?? tints.set(ws, new Color(workspaceColor(ws)).lerp(base, 0.45)).get(ws);
+    const hubList = [...data.nodes].sort((a, b) => b.degree - a.degree).slice(0, HUB_LABELS).filter(node => node.degree >= 3);
+    const hubs = new Set(hubList.map(node => node.path));
 
     const halo = () => {
       const sprite = new Sprite(new SpriteMaterial({ map: texture, blending: AdditiveBlending, depthWrite: false, transparent: true, opacity: 0 }));
@@ -69,7 +103,10 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const sphere = new Mesh(new SphereGeometry(radius, 12, 12), new MeshBasicMaterial({ color: base, transparent: true }));
       const group = new Group();
       group.add(sphere, halo(), halo());
-      node.view = { radius, size: radius, sphere, glow: group.children[1], pulse: group.children[2] };
+      // Children of the node object, so three-forcegraph disposes them (material and canvas texture) with it.
+      const label = hubs.has(node.path) ? labelSprite(node.title) : null;
+      if (label) group.add(label);
+      node.view = { radius, size: radius, sphere, glow: group.children[1], pulse: group.children[2], label };
       byPath.set(node.path, node);
       return group;
     };
@@ -87,6 +124,22 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       .linkOpacity(0.3)
       .linkWidth(0.4)
       .onBackgroundClick(() => latest.current.onSelect(null));
+
+    // A gentle pull toward each workspace's centre, so workspaces read as regions without overriding links.
+    fg.d3Force('cluster', alpha => {
+      const centres = new Map();
+      for (const node of data.nodes) {
+        const centre = centres.get(node.ws) ?? centres.set(node.ws, { x: 0, y: 0, z: 0, n: 0 }).get(node.ws);
+        centre.x += node.x; centre.y += node.y; centre.z += node.z || 0; centre.n++;
+      }
+      if (centres.size < 2) return;
+      for (const node of data.nodes) {
+        const centre = centres.get(node.ws), pull = CLUSTER_PULL * alpha;
+        node.vx += (centre.x / centre.n - node.x) * pull;
+        node.vy += (centre.y / centre.n - node.y) * pull;
+        node.vz += (centre.z / centre.n - (node.z || 0)) * pull;
+      }
+    });
 
     let lastClick = { path: null, at: 0 };
     fg.onNodeClick((node, event) => {
@@ -106,15 +159,17 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const [glows, at] = shown();
       const hottest = Math.log1p(Math.max(0, ...heat.values()));
       for (const node of data.nodes) {
-        const { sphere, glow } = node.view || {};
+        const { sphere, glow, label } = node.view || {};
         if (!sphere) continue;
         const lit = (!ws || node.ws === ws) && (!query || node._search.includes(query));
         // Log scale, so one hot note does not flatten everything else to grey.
         const warmth = hottest ? Math.log1p(heat.get(node.path) || 0) / hottest : 0;
         node.view.size = node.view.radius * (1 + 0.9 * warmth);
         sphere.scale.setScalar(1 + 0.9 * warmth);
-        sphere.material.color.copy(node.path === pick ? picked : base).lerp(white, 0.6 * warmth);
+        // Brighten rather than whiten, so hot notes keep their workspace hue.
+        sphere.material.color.copy(node.path === pick ? picked : tintOf(node.ws)).multiplyScalar(1 + 0.8 * warmth);
         sphere.material.opacity = lit ? 1 : 0.15;
+        if (label) { label.position.y = node.view.size + 3; label.material.opacity = lit ? 1 : 0.2; }
         const act = glows.get(node.path);
         const age = act ? 1 - (at - act.at) / (7 * DAY) : 0; // recency glow fades over a week
         glow.visible = age > 0 && lit;
@@ -316,12 +371,42 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     paint();
     let fitted = false;
     fg.onEngineStop(() => { if (!fitted) { fitted = true; fg.zoomToFit(reduced ? 0 : 400, 40); } });
+    let flyingUntil = 0, followed = null;
     flyRef.current = path => {
       const node = byPath.get(path);
       if (!node || node.x === undefined) return;
       const dist = 90, ratio = 1 + dist / Math.hypot(node.x, node.y, node.z || 1);
+      flyingUntil = performance.now() + (reduced ? 0 : 700);
       fg.cameraPosition({ x: node.x * ratio, y: node.y * ratio, z: (node.z || 0) * ratio }, node, reduced ? 0 : 700);
     };
+    // Labels keep a fixed screen size, so hide any that would overlap a bigger hub's label. Runs on
+    // layout ticks and camera moves only.
+    const point = new Vector3();
+    const cullLabels = () => {
+      const camera = fg.camera(), placed = [], tall = LABEL_HEIGHT * camera.projectionMatrix.elements[5];
+      for (const node of hubList) {
+        const label = node.view?.label;
+        if (!label || node.x === undefined) continue;
+        point.set(node.x, node.y + node.view.size + 3, node.z || 0).project(camera);
+        const wide = (tall * label.scale.x) / label.scale.y / camera.aspect;
+        const box = { left: point.x - wide / 2, right: point.x + wide / 2, bottom: point.y, top: point.y + tall };
+        label.visible = point.z < 1 && !placed.some(other => box.left < other.right && box.right > other.left && box.bottom < other.top && box.top > other.bottom);
+        if (label.visible) placed.push(box);
+      }
+    };
+    fg.controls().addEventListener('change', cullLabels);
+    // Follow: while the layout moves the selected note, move the camera with it. Engine ticks stop
+    // when the layout settles, so this adds no loop of its own.
+    fg.onEngineTick(() => {
+      cullLabels();
+      const node = latest.current.follow ? byPath.get(latest.current.selected) : null;
+      if (!node || node.x === undefined || performance.now() < flyingUntil) { followed = null; return; }
+      if (followed) {
+        const { x, y, z } = fg.camera().position;
+        fg.cameraPosition({ x: x + node.x - followed.x, y: y + node.y - followed.y, z: z + (node.z || 0) - followed.z }, node);
+      }
+      followed = { x: node.x, y: node.y, z: node.z || 0 };
+    });
 
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
@@ -336,6 +421,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       unsubscribe();
       sceneRef.current = flyRef.current = null;
       disposeOrbs(); // added to the scene directly, so _destructor does not free them
+      fg.controls().removeEventListener('change', cullLabels);
       const renderer = fg.renderer();
       fg._destructor();
       renderer.forceContextLoss();
@@ -348,6 +434,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   useEffect(() => { sceneRef.current?.loadHeat(); }, [heatWindow]);
   useEffect(() => { sceneRef.current?.filter(); }, [usedOnly]);
   useEffect(() => { if (selected) flyRef.current?.(selected); }, [selected]);
+  useEffect(() => { if (follow && selected) flyRef.current?.(selected); }, [follow]);
 
   const onKeyDown = event => {
     // Only the graph itself: Enter on a control inside it must still press that control.
@@ -372,6 +459,9 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
           </label>
           <label className="graph-filter">
             <input type="checkbox" checked={usedOnly} onChange={event => setUsedOnly(event.target.checked)} /> Used only
+          </label>
+          <label className="graph-filter">
+            <input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow selected
           </label>
         </div>
         <ul className="graph-3d-legend" aria-label="Agent colours">
