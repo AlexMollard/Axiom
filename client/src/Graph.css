@@ -24,6 +24,12 @@
 .workspace-graph .graph-mode button:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
 .workspace-graph .graph-mode button[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-surface); color: var(--accent-bright); position: relative; }
 .workspace-graph .graph-3d { position: relative; min-width: 0; height: clamp(460px, 65vh, 800px); background-image: radial-gradient(var(--border) 0.7px, transparent 0.7px); background-size: 24px 24px; }
+.workspace-graph .graph-controls > button[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-surface); color: var(--accent-bright); }
+/* Expanded: the graph takes over the main panel; the page heading and workspace tabs give way (the top bar and sidebar stay). */
+.page-content:has(> [aria-busy] > .workspace-graph.is-expanded) :is(.workspace-heading, .workspace-modes) { display: none; }
+.workspace-graph.is-expanded .graph-toolbar { margin-bottom: 12px; }
+.workspace-graph.is-expanded .graph-main { grid-template-columns: minmax(0, 1fr); }
+.workspace-graph.is-expanded .graph-canvas, .workspace-graph.is-expanded .graph-3d { height: var(--graph-height, clamp(460px, 65vh, 800px)); min-height: 0; }
 .workspace-graph .graph-3d:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .workspace-graph .graph-3d-mount { position: absolute; inset: 0; overflow: hidden; }
 /* 3d-force-graph injects these as a <style> element, which the app's CSP blocks; so they live here. */

@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createGraphSimulation } from './graph-physics.mjs';
-import { ZoomIn, ZoomOut, Maximize, Search, ExternalLink, Columns2 } from 'lucide-react';
+import { ZoomIn, ZoomOut, Maximize, Search, ExternalLink, Columns2, Expand, Shrink } from 'lucide-react';
 import OpenInMenu from './OpenInMenu.jsx';
 import { workspaceColor } from './workspace-colors.mjs';
 import './Graph.css';
@@ -49,8 +49,10 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
   const [listOpen, setListOpen] = useState(false);
   const [visible, setVisible] = useState(48);
   const [mode3d, setMode3d] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   const canvasRef = useRef(null);
+  const mainRef = useRef(null);
   const gestures = useRef(new Map());
   const moved = useRef(false);
   const viewRef = useRef({ x: 400, y: 275, scale: 1 });
@@ -560,6 +562,29 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
     return () => { window.removeEventListener('blur', release); release(); };
   }, [graph]);
 
+  // Expanded, the graph fills the main panel down to the window's bottom edge; Esc leaves.
+  useEffect(() => {
+    if (!expanded) return;
+    const scroller = document.getElementById('main'); // the desktop app scrolls #main, the browser the window
+    const fill = () => {
+      const main = mainRef.current, page = main?.closest('.page-content');
+      if (!main) return;
+      const bottom = Math.min(window.innerHeight, scroller?.getBoundingClientRect().bottom ?? Infinity) - (page ? parseFloat(getComputedStyle(page).paddingBottom) || 0 : 0);
+      main.style.setProperty('--graph-height', `${Math.max(320, bottom - main.getBoundingClientRect().top - 2)}px`); // 2: the border
+    };
+    const onKey = event => { if (event.key === 'Escape' && !event.defaultPrevented) setExpanded(false); };
+    scroller?.scrollTo(0, 0);
+    window.scrollTo(0, 0);
+    fill();
+    window.addEventListener('resize', fill);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('resize', fill);
+      window.removeEventListener('keydown', onKey);
+      mainRef.current?.style.removeProperty('--graph-height');
+    };
+  }, [expanded, graph]);
+
   const current = graph?.nodes.find(node => node.path === selected);
   const incoming = graph?.edges.filter(edge => edge.target.path === selected) || [];
   const outgoing = graph?.edges.filter(edge => edge.source.path === selected) || [];
@@ -570,7 +595,7 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
   }, [graph, query]);
 
   return (
-    <section className="workspace-graph" aria-label={`${label} knowledge graph`}>
+    <section className={expanded ? 'workspace-graph is-expanded' : 'workspace-graph'} aria-label={`${label} knowledge graph`}>
       {error && <p role="alert">{error}</p>}
       {!graph && !error && <p role="status">{data ? 'Laying out graph…' : 'Loading graph…'}</p>}
       {graph && (
@@ -612,12 +637,15 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
                 <button type="button" onClick={() => zoomAt(1 / 1.3, size.width / 2, size.height / 2)} aria-label="Zoom out"><ZoomOut size={18} /></button>
                 <button type="button" onClick={fit} aria-label="Fit graph"><Maximize size={18} /></button>
               </>}
+              <button type="button" aria-pressed={expanded} onClick={() => setExpanded(value => !value)} aria-label="Expand graph to fill the panel" title={expanded ? 'Restore graph (Esc)' : 'Expand graph'}>
+                {expanded ? <Shrink size={18} /> : <Expand size={18} />}
+              </button>
             </div>
           </div>
-          <p className="graph-summary">
+          {!expanded && <p className="graph-summary">
             {graph.nodes.filter(node => !node.external).length} notes · {graph.nodes.filter(node => node.external).length} external references · {graph.edges.length} links · {data.unresolvedCount || 0} unresolved references. Click to inspect, double-click to open{onOpenSplit ? ', Alt+click for split' : ''}.
-          </p>
-          {workspaceGroups.length > 0 && (
+          </p>}
+          {!expanded && workspaceGroups.length > 0 && (
             <div className="graph-legend" role="group" aria-label="Filter graph by workspace">
               {workspaceGroups.map(ws => (
                 <button
@@ -637,7 +665,7 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
           {!graph.nodes.length ? (
             <p className="graph-empty">No visible notes. Change the filters or add notes to this workspace.</p>
           ) : (
-            <div className="graph-main">
+            <div className="graph-main" ref={mainRef}>
               {mode3d && (
                 <Suspense fallback={<p role="status">Loading 3D view…</p>}>
                   <WorkspaceGraph3D
@@ -691,7 +719,7 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
                 onLostPointerCapture={pointerUp}
                 onPointerLeave={() => { if (!gestures.current.size) setHovered(null); }}
               />
-              <aside className="graph-inspector" aria-live="polite">
+              {!expanded && <aside className="graph-inspector" aria-live="polite">
                 {current ? (
                   <>
                     <span className="graph-kicker">{current.external ? 'External reference' : friendlyWorkspace(current.workspaceId || current.project)}</span>
@@ -715,10 +743,10 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
                 ) : (
                   <p>Click a node or choose one from the list to inspect its connections.</p>
                 )}
-              </aside>
+              </aside>}
             </div>
           )}
-          <details className="graph-list" open={Boolean(query) || listOpen} onToggle={event => setListOpen(event.currentTarget.open)}>
+          {!expanded && <details className="graph-list" open={Boolean(query) || listOpen} onToggle={event => setListOpen(event.currentTarget.open)}>
             <summary>Notes in graph ({matches.length})</summary>
             {(query || listOpen) && (matches.length ? (
               <>
@@ -754,7 +782,7 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
             ) : (
               <p>No matching notes.</p>
             ))}
-          </details>
+          </details>}
         </>
       )}
     </section>
