@@ -435,7 +435,12 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   }, [data]);
 
   useEffect(() => { sceneRef.current?.paint(); }, [selected, spotlight, term]);
-  useEffect(() => { sceneRef.current?.loadHeat(); }, [heatWindow]);
+  const heatLoaded = useRef(heatWindow); // the scene loads the first window itself, so fetch only on a change
+  useEffect(() => {
+    if (heatLoaded.current === heatWindow) return;
+    heatLoaded.current = heatWindow;
+    sceneRef.current?.loadHeat();
+  }, [heatWindow]);
   useEffect(() => { sceneRef.current?.filter(); }, [usedOnly]);
   useEffect(() => { if (selected) flyRef.current?.(selected); }, [selected]);
   useEffect(() => { if (follow && selected) flyRef.current?.(selected); }, [follow]);
