@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
-import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshStandardMaterial, Raycaster, RepeatWrapping, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3 } from 'three';
-import { Pause, Play } from 'lucide-react';
+import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Euler, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshStandardMaterial, MOUSE, Raycaster, RepeatWrapping, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3 } from 'three';
+import { CircleHelp, Pause, Play } from 'lucide-react';
+import { cameraKey, clampPitch, flyVector, nextFlySpeed, speedLabel } from './camera-controls.mjs';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
 import { workspaceColor } from './workspace-colors.mjs';
@@ -27,6 +28,8 @@ const CHARGE_RANGE = 90;
 const SCALE_RADIUS = 140;
 // The render loop pauses this long after the last change to the picture (longer than any camera tween).
 const SETTLE = 1000;
+// Fly mode: radians of mouse-look per pixel, and speed at 1× in cloud radii per second (Shift triples it).
+const LOOK = 0.003, FLY_RATE = 0.5;
 // Harness beams: the most shown at once, spark travel ms, fade ms after the last touch, and how fast light flows.
 const BEAM_CAP = 40, BEAM_TRAVEL = 600, BEAM_FADE = 2500, BEAM_FLOW = 2.5;
 // Opacity and on-screen width in CSS pixels by kind: writes strongest, reads normal, search excerpts faint and thin.
@@ -121,6 +124,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const [replay, setReplay] = useState({ cursor: null, playing: false });
   const [speed, setSpeed] = useState(10);
   const [follow, setFollow] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [toast, setToast] = useState('');
   latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, onReplay: setReplay };
 
   // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
@@ -190,7 +195,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     };
     let linkPick = latest.current.selected; // the selection the link colours were last drawn for
 
-    const fg = ForceGraph3D({ rendererConfig: { alpha: true, antialias: true } })(mount)
+    // Orbit controls keep the horizon level (no roll), unlike the default trackball.
+    const fg = ForceGraph3D({ controlType: 'orbit', rendererConfig: { alpha: true, antialias: true } })(mount)
       .backgroundColor('rgba(0,0,0,0)')
       .showNavInfo(false)
       .nodeId('path')
@@ -203,6 +209,13 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       .linkOpacity(0.6) // no linkWidth: 1px lines instead of a cylinder mesh per link
       .onBackgroundClick(() => latest.current.onSelect(null));
     fg.d3Force('charge').distanceMax(CHARGE_RANGE);
+    // Maya bindings: left tumbles, middle pans, right (with Alt) dollies; plain right is fly mode, below. A short
+    // damping, so the loop sleeps soon after a drag.
+    const controls = fg.controls();
+    controls.mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.DOLLY };
+    controls.zoomToCursor = true;
+    controls.enableDamping = !reduced;
+    controls.dampingFactor = 0.2;
     fg.renderer().setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     // A key light from just above and left of the camera (the soft highlight) and a dim fill from the
     // opposite side, so spheres always read as round.
@@ -563,7 +576,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         view.burst.material.opacity = reduced ? strength : strength * (1 - t);
       }
       streaks.begin();
-      let busy = stepBeams(now) || playing || pulses.size > 0;
+      let busy = stepBeams(now) || stepFly(now) || playing || pulses.size > 0;
       for (const orb of orbs.values()) busy = stepOrb(orb, now) || busy;
       streaks.end();
       // An arrival's pulse may already have woken the next frame; never run two loops.
@@ -709,13 +722,102 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       }
     };
     const onCamera = () => { cullLabels(); wake(); };
-    fg.controls().addEventListener('change', onCamera);
-    // The controls only apply input inside the render loop, so the first press or wheel must restart it;
-    // pointer moves also drive hover tooltips, and a click needs one frame to find the node under it.
+    controls.addEventListener('change', onCamera);
+    // Damping and camera tweens run inside the render loop, so a press or wheel must restart it; pointer
+    // moves also drive hover tooltips, and a click needs one frame to find the node under it.
     const onStart = () => { userMoved = true; wake(); };
-    fg.controls().addEventListener('start', onStart);
+    controls.addEventListener('start', onStart);
     const pointerEvents = ['pointermove', 'pointerdown', 'wheel'];
     for (const type of pointerEvents) mount.addEventListener(type, wake, { passive: true });
+
+    // Fly mode: hold the right button to look around in place; WASD moves, Q/E down and up, Shift faster, and the
+    // wheel sets the speed. On release the orbit pivot sits in front of the camera, as far away as it was.
+    const graphEl = mount.parentElement, held = new Set(), euler = new Euler(0, 0, 0, 'YXZ'), move = new Vector3();
+    let flying = null, fast = false, flySpeed = 1, flyAt = 0, toastTimer = 0;
+    const stepFly = now => {
+      const dt = Math.min(0.1, (now - flyAt) / 1000); // a slow or background frame must not jump
+      flyAt = now;
+      if (!flying || !held.size) return false;
+      const { x, y, z } = flyVector(held), camera = fg.camera();
+      move.set(x, 0, -z).applyQuaternion(camera.quaternion);
+      move.y += y;
+      if (move.lengthSq() > 0) {
+        camera.position.addScaledVector(move.normalize(), nodeScale * SCALE_RADIUS * FLY_RATE * flySpeed * (fast ? 3 : 1) * dt);
+        cullLabels();
+      }
+      return true;
+    };
+    const startFly = event => {
+      const camera = fg.camera();
+      controls.dispatchEvent({ type: 'start' }); // cancels camera tweens (the library) and marks the view as the user's
+      flying = { dist: camera.position.distanceTo(controls.target) || SCALE_RADIUS };
+      controls.enabled = false; // orbit controls ignore this press and stop re-aiming the camera at the pivot
+      euler.setFromQuaternion(camera.quaternion, 'YXZ');
+      euler.z = 0;
+      // On the canvas, so the release still passes the library's click tracker (a stale press would swallow the next click).
+      try { fg.renderer().domElement.setPointerCapture(event.pointerId); } catch { /* a synthetic or ended pointer */ }
+      graphEl.focus({ preventScroll: true }); // so WASD reaches the graph, not a field that had focus
+    };
+    const endFly = () => {
+      held.clear();
+      if (!flying) return;
+      const camera = fg.camera();
+      controls.target.copy(camera.getWorldDirection(move).multiplyScalar(flying.dist).add(camera.position));
+      flying = null;
+      controls.enabled = true;
+      controls.update();
+      controls.dispatchEvent({ type: 'end' });
+      wake();
+    };
+    const onFlyDown = event => {
+      if (event.button === 2 && !event.altKey && event.pointerType === 'mouse') startFly(event);
+    };
+    const onFlyLook = event => {
+      if (!flying) return;
+      euler.y -= event.movementX * LOOK;
+      euler.x = clampPitch(euler.x - event.movementY * LOOK);
+      fg.camera().quaternion.setFromEuler(euler);
+      cullLabels();
+      wake();
+    };
+    const onFlyUp = event => { if (event.button === 2) endFly(); };
+    const onFlyWheel = event => {
+      if (!flying) return;
+      event.preventDefault();
+      event.stopPropagation();
+      flySpeed = nextFlySpeed(flySpeed, event.deltaY);
+      setToast(speedLabel(flySpeed));
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => setToast(''), 1200);
+    };
+    const onContextMenu = event => event.preventDefault(); // the canvas only: right and Alt+right drags are camera moves
+    // Keys act while the graph has focus or the pointer is over it, never while typing in a field.
+    const onKey = event => {
+      fast = event.shiftKey;
+      if (!graphEl.contains(document.activeElement) && !graphEl.matches(':hover')) return;
+      const action = cameraKey(event, Boolean(flying));
+      if (!action) return;
+      event.preventDefault();
+      if (action === 'fly') {
+        if (!held.size) flyAt = performance.now();
+        held.add(event.code);
+        wake();
+      } else if (action === 'frame' && latest.current.selected) flyRef.current?.(latest.current.selected);
+      else fitAll();
+    };
+    const onKeyUp = event => { fast = event.shiftKey; held.delete(event.code); };
+    const onHidden = () => { if (document.hidden) endFly(); };
+    mount.addEventListener('pointerdown', onFlyDown, { capture: true }); // before the orbit controls on the canvas
+    mount.addEventListener('pointermove', onFlyLook);
+    mount.addEventListener('pointerup', onFlyUp);
+    mount.addEventListener('pointercancel', endFly);
+    mount.addEventListener('lostpointercapture', endFly);
+    mount.addEventListener('wheel', onFlyWheel, { capture: true, passive: false });
+    mount.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', endFly);
+    document.addEventListener('visibilitychange', onHidden);
     // Follow: while the layout moves the selected note, move the camera with it. Engine ticks stop
     // when the layout settles, so this adds no loop of its own.
     fg.onEngineTick(() => {
@@ -723,7 +825,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       if (++ticks % 20 === 0) placeHarnesses(); // notes grow with the cloud as it spreads, instead of jumping at the end
       cullLabels();
       const node = latest.current.follow ? byPath.get(latest.current.selected) : null;
-      if (!node || node.x === undefined || performance.now() < flyingUntil) { followed = null; return; }
+      if (!node || node.x === undefined || flying || performance.now() < flyingUntil) { followed = null; return; }
       if (followed) {
         const { x, y, z } = fg.camera().position;
         fg.cameraPosition({ x: x + node.x - followed.x, y: y + node.y - followed.y, z: z + (node.z || 0) - followed.z }, node);
@@ -757,9 +859,21 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       sceneRef.current = flyRef.current = null;
       disposeOrbs(); // added to the scene directly, so _destructor does not free them
       disposeHarnesses();
-      fg.controls().removeEventListener('change', onCamera);
-      fg.controls().removeEventListener('start', onStart);
+      controls.removeEventListener('change', onCamera);
+      controls.removeEventListener('start', onStart);
       for (const type of pointerEvents) mount.removeEventListener(type, wake);
+      clearTimeout(toastTimer);
+      mount.removeEventListener('pointerdown', onFlyDown, { capture: true });
+      mount.removeEventListener('pointermove', onFlyLook);
+      mount.removeEventListener('pointerup', onFlyUp);
+      mount.removeEventListener('pointercancel', endFly);
+      mount.removeEventListener('lostpointercapture', endFly);
+      mount.removeEventListener('wheel', onFlyWheel, { capture: true });
+      mount.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', endFly);
+      document.removeEventListener('visibilitychange', onHidden);
       const renderer = fg.renderer();
       fg._destructor();
       renderer.forceContextLoss();
@@ -786,14 +900,17 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const onKeyDown = event => {
     // Only the graph itself: Enter on a control inside it must still press that control.
     if (event.key === 'Enter' && selected && event.target === event.currentTarget) { event.preventDefault(); onOpenNote(selected); }
+    // Esc closes the controls help first, and only that (not the expanded graph too).
+    if (event.key === 'Escape' && help) { event.preventDefault(); setHelp(false); }
   };
   const end = Date.now(), start = end - (heatWindow === '24h' ? DAY : 7 * DAY);
   const at = replay.cursor ?? end;
   const when = replay.cursor === null ? 'Live' : new Date(at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
   return (
-    <div className="graph-3d" tabIndex={0} role="group" aria-label="3D knowledge graph. Drag to orbit, scroll to zoom. Use the note list below for keyboard selection, Enter opens the selected note." onKeyDown={onKeyDown}>
+    <div className="graph-3d" tabIndex={0} role="group" aria-label="3D knowledge graph. Drag to orbit, scroll to zoom, hold the right button and use W A S D to fly. F frames the selected note, A frames everything; the Camera controls button lists the rest. Use the note list below for keyboard selection, Enter opens the selected note." onKeyDown={onKeyDown}>
       <div className="graph-3d-mount" ref={mountRef} />
+      <div className="graph-3d-toast" role="status">{toast}</div>
       <div className="graph-3d-top">
         <div className="graph-3d-bar">
           <label className="graph-filter">
@@ -810,6 +927,22 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
           <label className="graph-filter">
             <input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow selected
           </label>
+          <button type="button" className="graph-3d-help-toggle" aria-label="Camera controls" aria-expanded={help} aria-controls="graph-3d-help" onClick={() => setHelp(value => !value)}>
+            <CircleHelp size={16} />
+          </button>
+          {help && (
+            <div className="graph-3d-help" id="graph-3d-help" role="note" aria-label="Camera controls">
+              <dl>
+                <dt>Drag, or Alt+drag</dt><dd>Tumble around the selected note, or the graph's centre</dd>
+                <dt>Middle-drag, or Alt+middle-drag</dt><dd>Pan</dd>
+                <dt>Wheel, or Alt+right-drag</dt><dd>Dolly (the wheel moves toward the pointer)</dd>
+                <dt>Hold right button</dt><dd>Fly: move the mouse to look, W A S D to move, Q and E down and up, Shift for faster, wheel to change speed</dd>
+                <dt>F</dt><dd>Frame the selected note, or everything</dd>
+                <dt>A</dt><dd>Frame everything</dd>
+                <dt>Click, double-click, Enter</dt><dd>Select, open; Alt+click opens a split</dd>
+              </dl>
+            </div>
+          )}
         </div>
         <div className="graph-3d-key">
           <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now · Beam: harness touching a note now · Orb: an agent moving between the notes it touches, in order; the streak behind it is its trail</p>

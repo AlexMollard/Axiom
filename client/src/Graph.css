@@ -46,6 +46,17 @@
 .workspace-graph .graph-3d-key li { display: inline-flex; align-items: center; gap: 5px; }
 .workspace-graph .graph-3d-ring { box-sizing: border-box; width: 9px; height: 9px; border: 2px solid; border-radius: 50%; flex-shrink: 0; }
 .workspace-graph .graph-3d-bar { pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface) 85%, transparent); }
+.workspace-graph .graph-3d-bar { position: relative; }
+.workspace-graph .graph-3d-help-toggle { display: grid; place-items: center; padding: 3px; color: var(--fg-secondary); }
+.workspace-graph .graph-3d-help-toggle[aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent-bright); }
+.workspace-graph .graph-3d-help-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Out of flow, so opening it does not change the overlay height the camera fit measures. */
+.workspace-graph .graph-3d-help { position: absolute; top: calc(100% + 6px); left: 0; z-index: 2; width: min(380px, calc(100vw - 40px)); padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); color: var(--fg-secondary); font-size: 12px; line-height: 1.45; }
+.workspace-graph .graph-3d-help dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+.workspace-graph .graph-3d-help dt { color: var(--fg); font-weight: 600; }
+.workspace-graph .graph-3d-help dd { margin: 0; }
+.workspace-graph .graph-3d-toast { position: absolute; left: 50%; top: 45%; transform: translateX(-50%); z-index: 2; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); color: var(--fg); font-size: 13px; pointer-events: none; }
+.workspace-graph .graph-3d-toast:empty { display: none; }
 .workspace-graph .graph-3d-timeline { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface) 85%, transparent); color: var(--fg-secondary); font-size: 12px; }
 .workspace-graph .graph-3d-timeline button { display: grid; place-items: center; padding: 4px 9px; font-size: 12px; }
 .workspace-graph .graph-3d-timeline button[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-surface); color: var(--accent-bright); }
