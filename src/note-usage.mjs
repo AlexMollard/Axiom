@@ -5,6 +5,8 @@ import {createHash, randomUUID} from 'node:crypto';
 
 const DAY = 86400000;
 const constants = {retentionDays: 180, staleDays: 90, hotDays: 30, recentDays: 7};
+const EVENT_DAYS = 7, EVENT_CAP = 5000;
+export const USAGE_SOURCES = ['cli', 'omp', 'claude', 'copilot', 'mcp'];
 const nowOf = options => new Date(options?.now ?? Date.now());
 const statePath = config => path.join(path.dirname(config.configPath || config.vault), '.state', `usage-${createHash('sha256').update(config.vault).digest('hex').slice(0, 16)}.sqlite`);
 const iso = date => date.toISOString();
@@ -19,7 +21,9 @@ async function open(config, now) {
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notes (path TEXT PRIMARY KEY, observed TEXT NOT NULL, last_read TEXT, last_excerpt TEXT, last_context TEXT, last_used TEXT, last_source TEXT, last_revision TEXT);
       CREATE TABLE IF NOT EXISTS daily (path TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(path, day, kind));
-      CREATE INDEX IF NOT EXISTS daily_day ON daily(day);`);
+      CREATE INDEX IF NOT EXISTS daily_day ON daily(day);
+      CREATE TABLE IF NOT EXISTS events (at TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS events_at ON events(at);`);
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare('INSERT OR IGNORE INTO meta VALUES (?, ?)').run('started', iso(now));
@@ -31,6 +35,7 @@ async function open(config, now) {
         db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('handled-gap', gap);
       }
       db.prepare('DELETE FROM daily WHERE day < ?').run(iso(new Date(now.getTime() - (constants.retentionDays - 1) * DAY)).slice(0, 10));
+      db.prepare('DELETE FROM events WHERE at < ?').run(iso(new Date(now.getTime() - EVENT_DAYS * DAY)));
       db.exec('COMMIT');
     } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
     return db;
@@ -59,7 +64,7 @@ export async function inventoryUsage(config, notes, options = {}) {
 }
 // Receipts describe delivery, not comprehension; revision belongs to the delivered bytes.
 export async function recordUsage(config, notes, kind, source, options = {}) {
-  if (!['read', 'excerpt', 'context'].includes(kind) || !['cli', 'omp', 'claude', 'copilot', 'mcp'].includes(source)) throw new Error('Invalid usage receipt.');
+  if (!['read', 'excerpt', 'context'].includes(kind) || !USAGE_SOURCES.includes(source)) throw new Error('Invalid usage receipt.');
   if (!notes.length) return {healthy: true, reason: null};
   let db;
   try {
@@ -69,11 +74,26 @@ export async function recordUsage(config, notes, kind, source, options = {}) {
       const add = db.prepare('INSERT OR IGNORE INTO notes(path, observed) VALUES (?, ?)');
       const count = db.prepare('INSERT INTO daily(path, day, kind, count) VALUES (?, ?, ?, 1) ON CONFLICT(path, day, kind) DO UPDATE SET count = count + 1');
       const update = db.prepare(`UPDATE notes SET last_${kind} = CASE WHEN last_${kind} IS NULL OR last_${kind} <= ? THEN ? ELSE last_${kind} END, last_source = CASE WHEN last_used IS NULL OR last_used <= ? THEN ? ELSE last_source END, last_revision = CASE WHEN last_used IS NULL OR last_used <= ? THEN ? ELSE last_revision END, last_used = CASE WHEN last_used IS NULL OR last_used <= ? THEN ? ELSE last_used END WHERE path = ?`);
-      for (const note of notes) { add.run(note.path, at); count.run(note.path, day, kind); update.run(at, at, at, source, at, note.revision || null, at, at, note.path); }
+      const event = db.prepare('INSERT INTO events(at, path, kind, source) VALUES (?, ?, ?, ?)');
+      for (const note of notes) { add.run(note.path, at); count.run(note.path, day, kind); update.run(at, at, at, source, at, note.revision || null, at, at, note.path); event.run(at, note.path, kind, source); }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     return {healthy: true, reason: null};
   } catch (error) { return failed(config, error); } finally { db?.close(); }
+}
+// An agent write goes only to the activity log: notes/daily feed cleanup's staleness, and a lost
+// write event is not a usage gap, so failure just warns instead of calling failed().
+export async function recordWrite(config, notePath, source, options = {}) {
+  let db;
+  try {
+    if (!USAGE_SOURCES.includes(source)) throw new Error('Invalid write source.');
+    const now = nowOf(options); db = await open(config, now);
+    db.prepare('INSERT INTO events(at, path, kind, source) VALUES (?, ?, ?, ?)').run(iso(now), notePath, 'write', source);
+    return {healthy: true, reason: null};
+  } catch (error) {
+    console.warn(`Axiom activity log unavailable: ${error.message}`);
+    return {healthy: false, reason: `Activity log unavailable: ${error.message}`};
+  } finally { try { db?.close(); } catch {} }
 }
 function protections(config, notes, targetPath = null) {
   const targetNote = targetPath === null ? null : notes.find(note => note.path === targetPath);
@@ -156,19 +176,30 @@ export async function getNoteUsage(config, notes, options = {}) {
   if (targetPath !== null) return {tracking, note: targetNote ? formatNote(targetNote) : null};
   return {tracking, notes: notes.map(formatNote)};
 }
-// Feed for the 3D graph: notes used after `since`, with the kind that set last_used. Opened
-// read-only and without failed(): a polled read must not take a write lock or record a tracking gap.
-export async function getActivity(config, since, options = {}) {
-  const now = nowOf(options), floor = now.getTime() - constants.retentionDays * DAY;
-  const from = new Date(Math.max(Date.parse(since) || 0, floor));
-  const file = statePath(config);
-  if (!existsSync(file)) return {healthy: true, reason: null, now: iso(now), activity: []};
+// The 3D graph polls these, so they open read-only and skip failed(): a read must not take a
+// write lock or record a tracking gap. `logged` is false until a writer has created the events table.
+async function readOnly(config, now, empty, query) {
+  const file = statePath(config), base = {healthy: true, reason: null, now: iso(now)};
+  if (!existsSync(file)) return {...base, ...empty};
   let db;
   try {
     db = globalThis.Bun ? new (await import('bun:sqlite')).Database(file, {readonly: true}) : new (await import('node:sqlite')).DatabaseSync(file, {readOnly: true});
     db.exec('PRAGMA busy_timeout=10000');
-    const rows = db.prepare('SELECT path, last_used, last_source, last_read, last_context FROM notes WHERE last_used > ? ORDER BY last_used LIMIT 2000').all(iso(from));
+    const logged = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'").get());
+    return {...base, ...query(db, logged)};
+  } catch (error) { return {...base, healthy: false, reason: `Usage activity unavailable: ${error.message}`, ...empty}; } finally { db?.close(); }
+}
+// `activity`: notes used after `since`, with the kind that set last_used (the recency glow).
+// `events`: the activity log in (since, until], oldest first; when capped, the newest are kept.
+export async function getActivity(config, since, options = {}) {
+  const now = nowOf(options), floor = now.getTime() - constants.retentionDays * DAY;
+  const from = Math.max(Date.parse(since) || 0, floor), until = Date.parse(options.until) || now.getTime();
+  // Pruning only runs when a writer opens the database, so clamp to the log's seven days here too.
+  const eventsFrom = iso(new Date(Math.max(from, now.getTime() - EVENT_DAYS * DAY)));
+  return readOnly(config, now, {activity: [], events: [], truncated: false}, (db, logged) => {
+    const rows = db.prepare('SELECT path, last_used, last_source, last_read, last_context FROM notes WHERE last_used > ? ORDER BY last_used LIMIT 2000').all(iso(new Date(from)));
     const activity = rows.map(row => ({path: row.path, at: row.last_used, source: row.last_source, kind: row.last_read === row.last_used ? 'read' : row.last_context === row.last_used ? 'context' : 'excerpt'}));
-    return {healthy: true, reason: null, now: iso(now), activity};
-  } catch (error) { return {healthy: false, reason: `Usage activity unavailable: ${error.message}`, now: iso(now), activity: []}; } finally { db?.close(); }
+    const events = logged ? db.prepare('SELECT at, path, kind, source FROM events WHERE at > ? AND at <= ? ORDER BY at DESC, rowid DESC LIMIT ?').all(eventsFrom, iso(new Date(until)), EVENT_CAP).reverse().map(({at, path, kind, source}) => ({at, path, kind, source})) : [];
+    return {activity, events, truncated: events.length === EVENT_CAP};
+  });
 }

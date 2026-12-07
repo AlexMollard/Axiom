@@ -218,3 +218,30 @@ test('SSE usage events follow committed writes, not SQLite sidecar churn from re
   await settle(900);
   assert.match(buffer, /event: usage/);
 });
+
+test('reading activity from a real usage database emits no usage event; a logged write does', { timeout: 10000 }, async t => {
+  const { recordUsage, recordWrite } = await import('../src/note-usage.mjs');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-sse-reads-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const config = { vault: path.join(root, 'vault'), backupDir: path.join(root, 'backups'), configPath: path.join(root, 'config.json'), projects: [], port: 0 };
+  await fs.mkdir(path.join(config.vault, 'Owner'), { recursive: true });
+  await fs.writeFile(config.configPath, JSON.stringify({ vault: config.vault, backupDir: config.backupDir }));
+  await recordUsage(config, [{ path: 'Agents/a.md', revision: 'r' }], 'read', 'claude');
+  const server = createServer(config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const { req, res } = await openSse(server.address().port, '/api/events');
+  t.after(() => { req.destroy(); res.destroy(); });
+  res.setEncoding('utf8');
+  let buffer = '';
+  res.on('data', chunk => { buffer += chunk; });
+  const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
+  await settle(300);
+  for (let i = 0; i < 3; i++) assert.equal((await (await fetch(`${origin}/api/activity?since=`)).json()).events.length, 1);
+  await settle(900);
+  assert.doesNotMatch(buffer, /event: usage/);
+  await recordWrite(config, 'Agents/a.md', 'omp');
+  await settle(900);
+  assert.match(buffer, /event: usage/);
+});

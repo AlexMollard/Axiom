@@ -59,7 +59,7 @@ export default function (pi: ExtensionAPI) {
     description: 'Save a durable agent-owned note under Agents/; supply its current revision or new, and an unused workspaceIcon on the first note in an unassigned workspace.',
     parameters: Type.Object({ path: Type.String(), content: Type.String(), expectedRevision: Type.String(), workspaceIcon: Type.Optional(Type.String()) }),
     async execute(_id, args) {
-      try { return text(await writeNote(await loadConfig(), args.path, args.content, args.expectedRevision, args.workspaceIcon)); } catch (error) { return failure(error); }
+      try { return text(await writeNote(await loadConfig(), args.path, args.content, args.expectedRevision, args.workspaceIcon, { source: 'omp' })); } catch (error) { return failure(error); }
     },
   });
 

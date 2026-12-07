@@ -7,6 +7,7 @@ import { loadConfig, saveFromEditor, readNote } from '../src/memory.mjs';
 import { serializeWorkspaceIcons } from '../src/workspace-icons.mjs';
 import { configureOptimizer, optimizerConfigState, restoreTrash } from '../src/management.mjs';
 import { getRecoveryStatus } from '../src/recovery.mjs';
+import { getActivity } from '../src/note-usage.mjs';
 import {
   sanitizeOptimizerSettings,
   inspectNoteRepoReferences,
@@ -225,6 +226,8 @@ test('runMemoryOptimization snapshots first, applies edits/merges/trash recovera
   await restoreTrash(config, trashItem.trashId);
   const restored = await readNote(config, staleNote.path);
   assert.equal(restored.content, staleOriginalBody);
+  // Editor saves and human-approved optimizer writes stay out of the agent activity log.
+  assert.deepEqual((await getActivity(config, null)).events, []);
 });
 
 test('runMemoryOptimization relocates misplaced notes cleanly and enforces move guardrails', async t => {

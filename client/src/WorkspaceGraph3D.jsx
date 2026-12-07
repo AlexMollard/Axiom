@@ -5,7 +5,8 @@ import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
 
 const DAY = 86400000;
-// One colour per usage source; every MCP client reports as `mcp`. Writes carry no source.
+// One colour per usage source; every MCP client reports as `mcp`. Agent writes are logged with
+// their source; WRITE_COLOR is only for vault changes no agent logged (Obsidian, other editors).
 export const AGENT_COLORS = { claude: '#dd8f68', omp: '#8aa3ab', cli: '#97b18d', copilot: '#a992b3', mcp: '#c9a87c' };
 const WRITE_COLOR = '#f0f0ef';
 // Search results are a softer, wider, slower pulse than reads and writes.
@@ -88,7 +89,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       select(node.path);
     });
 
-    const colorOf = act => act.kind === 'write' ? WRITE_COLOR : AGENT_COLORS[act.source] || WRITE_COLOR;
+    const colorOf = act => AGENT_COLORS[act.source] || WRITE_COLOR;
     const paint = () => {
       const { selected: pick, spotlight: ws, term: query } = latest.current;
       for (const node of data.nodes) {
@@ -125,28 +126,43 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       if (pulses.size && !disposed) frame = requestAnimationFrame(tick);
     };
     const pulse = (path, kind, color) => {
-      if (!byPath.has(path)) return;
+      if (disposed || !byPath.has(path)) return;
       pulses.set(path, { start: performance.now(), kind, color });
       if (!frame) frame = requestAnimationFrame(tick);
     };
 
+    const events = []; // the 7-day activity log, oldest first
+    const remember = (path, act) => { if (!(activity.get(path)?.at > act.at)) activity.set(path, act); };
     const absorb = (body, live) => {
       if (disposed || !body?.healthy) return;
-      for (const item of body.activity) {
-        const act = { at: Date.parse(item.at), source: item.source, kind: item.kind };
-        activity.set(item.path, act);
-        if (live) pulse(item.path, act.kind, colorOf(act));
+      // `activity` (last use per note, older than the log) seeds the glow; `events` drive pulses.
+      for (const item of body.activity) remember(item.path, { at: Date.parse(item.at), source: item.source, kind: item.kind });
+      for (const item of body.events) {
+        const event = { path: item.path, at: Date.parse(item.at), source: item.source, kind: item.kind };
+        events.push(event);
+        remember(event.path, event);
+        if (live) pulse(event.path, event.kind, colorOf(event));
       }
-      since = body.activity.at(-1)?.at || since;
+      since = [since, body.activity.at(-1)?.at, body.events.at(-1)?.at].filter(Boolean).sort().at(-1);
       paint();
     };
     const fetchActivity = () => fetch(`/api/activity?since=${encodeURIComponent(since)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
     let since = new Date(Date.now() - 7 * DAY).toISOString();
     // Serialised so an SSE event during the first load cannot reorder or duplicate results.
     let chain = fetchActivity().then(body => absorb(body, false));
+    const refresh = () => (chain = chain.then(fetchActivity).then(body => absorb(body, true)));
+    const loggedWrite = (path, after) => events.some(event => event.kind === 'write' && event.path === path && event.at >= after);
     const unsubscribe = subscribeVaultEvents({
-      onUsage: () => { chain = chain.then(fetchActivity).then(body => absorb(body, true)); },
-      onCatalog: payload => { for (const path of payload?.changedPaths || []) if (!savedHere(path)) pulse(path, 'write', WRITE_COLOR); },
+      onUsage: refresh,
+      onCatalog: payload => {
+        const paths = (payload?.changedPaths || []).filter(path => !savedHere(path));
+        if (!paths.length) return;
+        const heard = Date.now();
+        // An agent's write event lands just after its file does; wait for it so the write pulses once, in the agent's colour.
+        setTimeout(() => {
+          if (!disposed) refresh().then(() => { for (const path of paths) if (!loggedWrite(path, heard - 5000)) pulse(path, 'write', WRITE_COLOR); });
+        }, 800);
+      },
     });
 
     fg.graphData(data);

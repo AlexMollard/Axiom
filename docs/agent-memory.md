@@ -87,7 +87,9 @@ Usage records supported deliveries by note path: CLI, MCP, omp, Claude and Copil
 
 ### 3D graph activity
 
-The Graph view has a 2D/3D switch. In 3D, notes glow in the colour of the agent that last read, searched or received them in the past seven days, and pulse live as new receipts arrive (a wider, softer pulse for search results). Changes made outside this window, such as agent writes or edits in Obsidian, pulse in a neutral colour with no agent attached; saves from this window's own editor do not pulse. The data is the usage receipts above, read from `GET /api/activity?since=<ISO time>`, so it only shows activity routed through Axiom (CLI, MCP, hooks); an agent that edits or reads the vault files directly does not appear. All MCP clients share one colour.
+The Graph view has a 2D/3D switch. In 3D, notes glow in the colour of the agent that last read, searched, received or wrote them in the past seven days, and pulse live as new activity arrives (a wider, softer pulse for search results). Agent writes through the CLI, MCP or omp pulse in that agent's colour. Other changes to the vault, such as edits in Obsidian, pulse in a neutral colour with no agent attached; saves from this window's own editor and optimizer runs do not pulse.
+
+Activity comes from a seven-day log kept beside the usage receipts: one event per delivered note (read, excerpt, context) and one per agent write, each with its time and source. Editor saves and human-approved optimizer changes are not logged, and the log does not affect usage counts or stale-note cleanup. A logging failure never fails the read or write it describes. `GET /api/activity?since=<ISO time>&until=<ISO time>` returns `events` (oldest first, the newest 5,000 when capped, with `truncated`) plus `activity`, each note's last use, which seeds the glow. It only shows activity routed through Axiom; an agent that edits or reads the vault files directly does not appear. All MCP clients share one colour.
 
 ## Clean up notes
 

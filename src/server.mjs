@@ -323,7 +323,7 @@ export function createServer(config, configId = null) {
       }
       if (url.pathname === '/api/trash') return json(200, await listTrash(config));
       if (url.pathname === '/api/graph') { await maybeReloadConfig(config); return json(200, await buildWorkspaceGraph(config, url.searchParams.get('project'), renderMarkdown)); }
-      if (url.pathname === '/api/activity') { await maybeReloadConfig(config); return json(200, await getActivity(config, url.searchParams.get('since'))); }
+      if (url.pathname === '/api/activity') { await maybeReloadConfig(config); return json(200, await getActivity(config, url.searchParams.get('since'), {until: url.searchParams.get('until')})); }
       if (url.pathname === '/api/review-diff') return json(200, await getReviewDiff(config, url.searchParams.get('path')));
       if (url.pathname === '/api/note-history') return json(200, await getNoteHistory(config, url.searchParams.get('path'), {offset: Number(url.searchParams.get('offset') ?? 0), limit: Number(url.searchParams.get('limit') ?? 30)}));
       if (url.pathname === '/api/note-history-revision') return json(200, await getNoteHistoryRevision(config, url.searchParams.get('path'), url.searchParams.get('id')));

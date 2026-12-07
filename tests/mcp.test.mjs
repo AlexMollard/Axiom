@@ -8,7 +8,7 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {createMcpServer, mcpCallerSource} from '../integrations/mcp.mjs';
 import {catalog, loadConfig} from '../src/memory.mjs';
-import {getNoteUsage} from '../src/note-usage.mjs';
+import {getNoteUsage, getActivity} from '../src/note-usage.mjs';
 import {serializeWorkspaceIcons} from '../src/workspace-icons.mjs';
 
 async function fixture(t) {
@@ -65,6 +65,8 @@ test('MCP SDK tools preserve scope, revisions and ownership', async t => {
   assert.ok(betaScoped.items.every(item => !item.path.includes('/alpha/')));
   const usage = await getNoteUsage(config, await catalog(config), {targetPath: 'Owner/Policies.md'});
   assert.equal(usage.note.usage.lastSource, 'copilot');
+  const writes = (await getActivity(config, null)).events.filter(event => event.kind === 'write');
+  assert.deepEqual(writes.map(({path, source}) => [path, source]), [[alpha.path, 'copilot'], ['Agents/Memory/Projects/beta/quartz.md', 'copilot'], [alpha.path, 'copilot']]);
 });
 
 test('MCP client metadata identifies known harnesses and preserves unknown fallback', () => {

@@ -52,7 +52,7 @@ export function createMcpServer(config, {cwd = process.cwd()} = {}) {
     path: z.string(), content: z.string(), expectedRevision: z.string(), workspaceIcon: z.string().optional()
   }, async args => {
     if (args.path.toLowerCase() === WORKSPACE_ICONS_PATH.toLowerCase()) throw new Error('Protected control notes cannot be written through MCP.');
-    return writeNote(await getConfig(), args.path, args.content, args.expectedRevision, args.workspaceIcon);
+    return writeNote(await getConfig(), args.path, args.content, args.expectedRevision, args.workspaceIcon, mcpUsage());
   });
   register('workspace_icon_search', 'Search available canonical workspace icons.', {query: z.string().optional(), limit: z.number().int().min(1).max(1000).optional()}, async ({query = '', limit = 24}) => searchWorkspaceIcons(await getConfig(), query, limit));
   register('capture_suggestions', 'Find scoped existing notes relevant to a proposed capture.', {

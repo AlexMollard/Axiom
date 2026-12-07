@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {WORKSPACE_ICONS_PATH, readWorkspaceIcons, searchWorkspaceIcons, parseWorkspaceIcons, serializeWorkspaceIcons, validateWorkspaceIcons} from './workspace-icons.mjs';
 import {REVIEW_LEDGER_PATH, validateAgentNotePath, parseReviewLedger, serializeReviewLedger, applyReview} from './note-reviews.mjs';
 import {preserveReviewedRevision} from './review-history.mjs';
-import {recordUsage} from './note-usage.mjs';
+import {recordUsage, recordWrite, USAGE_SOURCES} from './note-usage.mjs';
 import {queryWords, lexicalTerms, rankEntries, passageEvidence} from './search-index.mjs';
 import {embeddingSettings, embeddingStatus, semanticSearch} from './embeddings.mjs';
 import {syncVaultIndex, queryVaultFts} from './vault-index.mjs';
@@ -535,9 +535,13 @@ async function locked(config, action) {
   }
 }
 
-export async function writeNote(config, relative, content, expectedRevision, workspaceIcon) {
+// `usage` names the agent for the activity log; human-approved maintenance (the optimizer) passes none.
+export async function writeNote(config, relative, content, expectedRevision, workspaceIcon, usage = null) {
   if (typeof relative !== 'string' || !relative.startsWith('Agents/') || !/\.md$/i.test(relative)) throw new Error('Writes are restricted to Markdown files under Agents/.');
-  return saveMarkdown(config, relative, content, expectedRevision, {agent: true, workspaceIcon});
+  if (usage && !USAGE_SOURCES.includes(usage.source)) throw new Error('Invalid write source.');
+  const note = await saveMarkdown(config, relative, content, expectedRevision, {agent: true, workspaceIcon});
+  if (usage) await recordWrite(config, note.path, usage.source);
+  return note;
 }
 
 // The browser server validates origin and CSRF before using this human-authoring path.
@@ -817,7 +821,7 @@ async function main() {
     case 'embeddings': result=await embeddingStatus(config); break;
     case 'index-embeddings': result=await refreshEmbeddings(config); if (!['ready', 'sleeping'].includes(result.state)) process.exitCode=1; break;
     case 'read': result=await readNote(config,flags.path,{source:'cli'}); break;
-    case 'write': { let input=''; for await (const chunk of process.stdin) {input+=chunk; if(Buffer.byteLength(input)>2*1024*1024) throw new Error('Input exceeds 2 MiB.');} result=await writeNote(config,flags.path,input,flags.expected,flags['workspace-icon']); break; }
+    case 'write': { let input=''; for await (const chunk of process.stdin) {input+=chunk; if(Buffer.byteLength(input)>2*1024*1024) throw new Error('Input exceeds 2 MiB.');} result=await writeNote(config,flags.path,input,flags.expected,flags['workspace-icon'],{source:'cli'}); break; }
     case 'knowledge': { const {getNoteKnowledge} = await import('./knowledge.mjs'); result = await getNoteKnowledge(config, flags.path); break; }
     case 'capture': { let content = ''; for await (const chunk of process.stdin) { content += chunk; if (Buffer.byteLength(content) > 2 * 1024 * 1024) throw new Error('Input exceeds 2 MiB.'); } const {getCaptureSuggestions} = await import('./knowledge.mjs'); result = await getCaptureSuggestions(config, {cwd: flags.cwd, path: flags.path, content}); break; }
     case 'workspace-icons': result=await searchWorkspaceIcons(config,flags.query || '',flags.limit === undefined ? 24 : Number(flags.limit)); break;
