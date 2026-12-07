@@ -34,6 +34,8 @@ const LOOK = 0.003, FLY_RATE = 0.5;
 const BEAM_CAP = 40, BEAM_TRAVEL = 600, BEAM_FADE = 2500, BEAM_FLOW = 2.5;
 // Opacity and on-screen width in CSS pixels by kind: writes strongest, reads normal, search excerpts faint and thin.
 const BEAM_STYLE = { write: [1, 8], read: [0.6, 5], context: [0.6, 5], excerpt: [0.3, 2.5] };
+// Agent routes: the most hops lit at once, ms a hop stays fully lit after the orb lands, then ms to fade out.
+const PATH_CAP = 60, PATH_HOLD = 8000, PATH_FADE = 6000;
 const WINDOW_DAYS = { '24h': 1, '7d': 7, '30d': 30 };
 const escapeHtml =text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
@@ -189,7 +191,13 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       return group;
     };
 
+    // A real link along a lit agent route shows in that agent's colour while the route is lit.
+    const linkKey = (a, b) => (a < b ? `${a}\n${b}` : `${b}\n${a}`);
+    const linkKeys = new Set(data.links.map(link => linkKey(link.source.path ?? link.source, link.target.path ?? link.target)));
+    const litLinks = new Map(); // linkKey -> { color, count }
     const linkColor = link => {
+      const lit = litLinks.get(linkKey(link.source.path, link.target.path));
+      if (lit) return lit.color;
       const pick = latest.current.selected;
       return !pick ? LINK : link.source.path === pick || link.target.path === pick ? LINK_ON : LINK_OFF;
     };
@@ -418,6 +426,60 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       beamsShown = beams.size > 0;
       return beamsShown;
     };
+    // Agent routes: each hop an orb makes (note A to note B) leaves a lit path that grows with the orb, holds,
+    // then fades, so a run of hops reads as a route tailing off. One per agent and hop; walking it again
+    // re-lights it, a little stronger. Bowed to one side by direction and agent, so overlapping hops do not stack.
+    const pathRibbons = ribbons(PATH_CAP, BEAM_POINTS, flowMap);
+    const paths = new Map(); // `${source}|${from}|${to}` -> { a, b, source, color, kind, boost, start, travel, lit, link }
+    let pathsShown = false;
+    const relink = () => fg.linkColor(linkColor);
+    const dropPath = (key, item) => {
+      paths.delete(key);
+      const lit = item.link && litLinks.get(item.link);
+      if (lit && !--lit.count) { litLinks.delete(item.link); relink(); }
+    };
+    const hop = (source, fromPath, event, now, travel) => {
+      const a = placed(fromPath), b = placed(event.path);
+      if (!a || !b || a === b) return;
+      const key = `${source}|${fromPath}|${event.path}`, item = paths.get(key);
+      paths.delete(key); // re-inserted last, so the cap drops the hop walked longest ago
+      if (item) paths.set(key, { ...item, kind: strongest(item.kind, event.kind), boost: Math.min(1.6, item.boost + 0.15), lit: now + travel });
+      else {
+        const link = linkKeys.has(linkKey(a.path, b.path)) ? linkKey(a.path, b.path) : null, color = colorOf(event);
+        paths.set(key, { a, b, source, color: new Color(color), kind: event.kind, boost: 1, start: now, travel, lit: now + travel, link });
+        if (link) {
+          const lit = litLinks.get(link) ?? litLinks.set(link, { count: 0 }).get(link);
+          lit.count++;
+          lit.color = color;
+          relink();
+        }
+      }
+      if (paths.size > PATH_CAP) { const [oldest] = paths; dropPath(...oldest); }
+      wake();
+    };
+    const side = new Vector3(), WORLD_UP = new Vector3(0, 1, 0), SOURCES = Object.keys(AGENT_COLORS);
+    const stepPaths = now => {
+      if (!paths.size && !pathsShown) return false;
+      pathRibbons.begin();
+      for (const [key, item] of paths) {
+        const fade = 1 - Math.max(0, now - item.lit - PATH_HOLD) / PATH_FADE;
+        if (fade <= 0) { dropPath(key, item); continue; }
+        if (!used(item.a) || !used(item.b)) continue;
+        // Brighter than a beam of the same kind: a path runs through the cloud, among the links.
+        const [strength, width] = BEAM_STYLE[item.kind] ?? BEAM_STYLE.read, alpha = Math.min(1, 1.5 * strength * item.boost) * fade;
+        const t = item.travel ? Math.min(1, (now - item.start) / item.travel) : 1, head = t * t * (3 - 2 * t); // keeps pace with the orb
+        from.set(item.a.x, item.a.y, item.a.z || 0);
+        to.set(item.b.x, item.b.y, item.b.z || 0);
+        side.subVectors(to, from).cross(WORLD_UP);
+        if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+        control.addVectors(from, to).multiplyScalar(0.5).addScaledVector(side.normalize(), from.distanceTo(to) * (0.08 + 0.03 * SOURCES.indexOf(item.source)));
+        beamPts.forEach((p, i) => arcAt((head * i) / (BEAM_POINTS - 1), p));
+        pathRibbons.add(beamPts, item.color, () => [width / 2, alpha], 1 / 30, true);
+      }
+      pathRibbons.end();
+      pathsShown = paths.size > 0;
+      return pathsShown;
+    };
     const disposeHarnesses = () => {
       mount.removeEventListener('pointermove', hoverHarness);
       for (const { group, core, label } of harnesses.values()) {
@@ -426,7 +488,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         label.material.map.dispose();
         label.material.dispose();
       }
-      for (const { mesh } of [beamRibbons, streaks]) { fg.scene().remove(mesh); mesh.geometry.dispose(); mesh.material.dispose(); }
+      for (const { mesh } of [beamRibbons, streaks, pathRibbons]) { fg.scene().remove(mesh); mesh.geometry.dispose(); mesh.material.dispose(); }
       harnessShape.dispose();
     };
 
@@ -518,9 +580,10 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const arrive = (orb, event, now) => { orb.idleSince = now; if (!orb.beamed.delete(event)) pulse(event.path, event.kind, colorOf(event)); };
     const stepOrb = (orb, now) => {
       if (!orb.leg && orb.queue.length) {
-        const event = orb.queue.shift(), target = placed(event.path);
+        const event = orb.queue.shift(), target = placed(event.path), at = orb.at;
         if (target && orb.pos && !reduced) orb.leg = { event, from: { ...orb.pos }, start: now, duration: Math.max(150, 900 / (1 + orb.queue.length)) };
         else if (target) { orb.pos = { x: target.x, y: target.y, z: target.z }; arrive(orb, event, now); } // first sighting, or reduced motion: jump
+        if (target) { if (at) hop(event.source, at, event, now, orb.leg?.duration ?? 0); orb.at = event.path; }
       }
       if (orb.leg) {
         const target = placed(orb.leg.event.path), t = Math.min(1, (now - orb.leg.start) / orb.leg.duration), ease = t * t * (3 - 2 * t);
@@ -576,7 +639,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         view.burst.material.opacity = reduced ? strength : strength * (1 - t);
       }
       streaks.begin();
-      let busy = stepBeams(now) || stepFly(now) || playing || pulses.size > 0;
+      // Every stepper runs each frame (no short-circuit): each one draws as well as reporting whether it is busy.
+      let busy = [stepBeams(now), stepPaths(now), stepFly(now)].includes(true) || playing || pulses.size > 0;
       for (const orb of orbs.values()) busy = stepOrb(orb, now) || busy;
       streaks.end();
       // An arrival's pulse may already have woken the next frame; never run two loops.
@@ -945,7 +1009,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
           )}
         </div>
         <div className="graph-3d-key">
-          <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now · Beam: harness touching a note now · Orb: an agent moving between the notes it touches, in order; the streak behind it is its trail</p>
+          <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now · Beam: harness touching a note now · Orb: an agent moving between the notes it touches, in order; the streak behind it is its trail · Path: an agent's recent route between notes</p>
           <ul aria-label="Agent ring colours">
             {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
               <li key={name}><span className="graph-3d-ring" style={{ color }} />{name === 'write' ? 'unlogged change' : name}</li>
