@@ -37,6 +37,9 @@ const BEAM_STYLE = { write: [1, 8], read: [0.6, 5], context: [0.6, 5], excerpt: 
 // Agent routes: the most hops lit at once, ms a hop stays fully lit after the orb lands, then ms to fade out.
 const PATH_CAP = 60, PATH_HOLD = 8000, PATH_FADE = 6000;
 const WINDOW_DAYS = { '24h': 1, '7d': 7, '30d': 30 };
+// View switches kept across restarts (and shared with a popped-out graph window, which has the same origin).
+const readSwitch = (key, fallback) => { try { const value = localStorage.getItem(key); return value === null ? fallback : value === '1'; } catch { return fallback; } };
+const saveSwitch = (key, on) => { try { localStorage.setItem(key, on ? '1' : '0'); } catch { /* storage unavailable: the switch lasts this session */ } };
 const escapeHtml =text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
 
@@ -128,7 +131,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const [follow, setFollow] = useState(false);
   const [help, setHelp] = useState(false);
   const [toast, setToast] = useState('');
-  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, onReplay: setReplay };
+  const [titles, setTitles] = useState(() => readSwitch('axiom-graph3d-titles', true));
+  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, titles, onReplay: setReplay };
 
   // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
   const data = useMemo(() => ({
@@ -716,7 +720,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       report();
       for (const show of later.splice(0)) show();
     }
-    sceneRef.current = { paint, loadHeat, filter, seek, play, pause, goLive };
+    sceneRef.current = { paint, loadHeat, filter, seek, play, pause, goLive, relabel: () => { cullLabels(); wake(); } };
 
     const events = []; // the 7-day activity log, oldest first
     const remember = (path, act) => { if (!(activity.get(path)?.at > act.at)) activity.set(path, act); };
@@ -777,9 +781,11 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const cullLabels = () => {
       const camera = fg.camera(), placed = [], height = mount.clientHeight, tanV = Math.tan((camera.fov * Math.PI) / 360);
       for (const { label } of harnesses.values()) sizeLabel(label, height, tanV);
+      const titles = latest.current.titles; // off: notes are named by their hover tooltip only
       for (const node of hubList) {
         const label = node.view?.label;
         if (!label || node.x === undefined) continue;
+        if (!titles) { label.visible = false; continue; }
         sizeLabel(label, height, tanV);
         point.set(node.x, node.y + node.view.size + 3 * nodeScale, node.z || 0);
         const shown = (node.view.size * height) / (point.distanceTo(camera.position) * tanV) >= LABEL_MIN_PX;
@@ -963,6 +969,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     sceneRef.current?.loadHeat();
   }, [heatWindow]);
   useEffect(() => { sceneRef.current?.filter(); }, [usedOnly]);
+  useEffect(() => { saveSwitch('axiom-graph3d-titles', titles); sceneRef.current?.relabel(); }, [titles]);
   useEffect(() => { if (selected) flyRef.current?.(selected); }, [selected]);
   useEffect(() => { if (follow && selected) flyRef.current?.(selected); }, [follow]);
 
@@ -995,6 +1002,9 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
           </label>
           <label className="graph-filter">
             <input type="checkbox" checked={follow} onChange={event => setFollow(event.target.checked)} /> Follow selected
+          </label>
+          <label className="graph-filter">
+            <input type="checkbox" checked={titles} onChange={event => setTitles(event.target.checked)} /> Note titles
           </label>
           <button type="button" className="graph-3d-help-toggle" aria-label="Camera controls" aria-expanded={help} aria-controls="graph-3d-help" onClick={() => setHelp(value => !value)}>
             <CircleHelp size={16} />
