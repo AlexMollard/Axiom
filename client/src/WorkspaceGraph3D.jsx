@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
-import { AdditiveBlending, AmbientLight, CanvasTexture, Color, DirectionalLight, Group, Mesh, MeshStandardMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from 'three';
+import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshStandardMaterial, Raycaster, RepeatWrapping, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3 } from 'three';
 import { Pause, Play } from 'lucide-react';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
@@ -17,12 +17,17 @@ const PULSES = { read: [1400, 2.2, 1], context: [1400, 2.2, 1], write: [1400, 2.
 const RING = 3.4;
 // Links: none selected, touching the selected note, and the rest while something is selected.
 const LINK = '#6b6b69', LINK_ON = '#f0efec', LINK_OFF = '#3a3a39';
-// Orbs: trail dots, ms of quiet before fading, fade ms, and the most queued visits.
-const TRAIL = 12, ORB_IDLE = 15000, ORB_FADE = 3000, ORB_QUEUE = 24;
+// Orbs: trail length in frames, ms of quiet before fading, fade ms, and the most queued visits.
+const TRAIL = 24, ORB_IDLE = 15000, ORB_FADE = 3000, ORB_QUEUE = 24;
 // How many hubs get labels, label height as a share of the view, and the workspace pull strength.
 const HUB_LABELS = 8, LABEL_HEIGHT = 0.045, CLUSTER_PULL = 0.08;
 // The render loop pauses this long after the last change to the picture (longer than any camera tween).
 const SETTLE = 1000;
+// Harness beams: the most shown at once, spark travel ms, fade ms after the last touch, and how fast light flows.
+const BEAM_CAP = 40, BEAM_TRAVEL = 600, BEAM_FADE = 2500, BEAM_FLOW = 2.5;
+// Opacity and on-screen width in CSS pixels by kind: writes strongest, reads normal, search excerpts faint and thin.
+const BEAM_STYLE = { write: [1, 8], read: [0.6, 5], context: [0.6, 5], excerpt: [0.3, 2.5] };
+const WINDOW_DAYS = { '24h': 1, '7d': 7, '30d': 30 };
 const escapeHtml =text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
 
@@ -52,16 +57,24 @@ const ringTexture = () => canvasTexture(ctx => {
   ctx.arc(64, 64, 52, 0, 2 * Math.PI);
   ctx.stroke();
 });
-// A solid core with a tight glow: orbs and their trails.
-const dotTexture = () => canvasTexture(ctx => {
-  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-  gradient.addColorStop(0, 'rgba(255,255,255,1)');
-  gradient.addColorStop(0.28, 'rgba(255,255,255,1)');
-  gradient.addColorStop(0.4, 'rgba(255,255,255,0.3)');
-  gradient.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 128, 128);
-});
+// Ribbon texture: a bright core with a soft falloff across the strip. With `flow`, light packets along it,
+// repeating, so sliding the texture's offset shows energy moving.
+function ribbonTexture(flow) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 16;
+  const ctx = canvas.getContext('2d'), image = ctx.createImageData(64, 16);
+  for (let x = 0; x < 64; x++) for (let y = 0; y < 16; y++) {
+    const across = (y - 7.5) / 7.5, along = flow ? 0.35 + 0.65 * ((1 + Math.cos((2 * Math.PI * x) / 64)) / 2) ** 3 : 1;
+    const i = (y * 64 + x) * 4;
+    image.data[i] = image.data[i + 1] = image.data[i + 2] = 255;
+    image.data[i + 3] = 255 * along * (0.55 * Math.exp(-4 * across * across) + 0.45 * Math.exp(-30 * across * across));
+  }
+  ctx.putImageData(image, 0, 0);
+  const map = new CanvasTexture(canvas);
+  map.wrapS = RepeatWrapping;
+  return map;
+}
 
 // A canvas-texture name tag that keeps a readable on-screen size at any zoom and draws over spheres.
 function labelSprite(title) {
@@ -109,7 +122,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   useEffect(() => {
     const mount = mountRef.current;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const ring = ringTexture(), dot = dotTexture();
+    const ring = ringTexture(), flowMap = ribbonTexture(true), streakMap = ribbonTexture(false);
     const base = new Color('#8a8a88'), white = new Color('#ffffff');
     const activity = new Map(); // path -> { at, source, kind }
     let heat = new Map(); // path -> uses in the selected window
@@ -191,6 +204,189 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     fg.scene().add(fg.camera()); // a camera's children only light the scene when the camera is in it
     fg.lights([new AmbientLight(0xffffff, 0.35 * Math.PI)]);
 
+    // Harnesses: one fixed, labelled core per usage source, on a ring around the notes. They sit outside the
+    // force layout, so they never push notes and their beams never tangle with links. Built once, hidden until used.
+    const harnessShape = new IcosahedronGeometry(1, 0);
+    const harnesses = new Map(Object.entries(AGENT_COLORS).map(([source, hex]) => {
+      const color = new Color(hex);
+      const core = new Mesh(harnessShape, new MeshLambertMaterial({ color, emissive: color.clone().multiplyScalar(0.5) }));
+      core.scale.setScalar(9);
+      const label = labelSprite(source);
+      label.position.y = 12;
+      const group = new Group();
+      group.add(core, label);
+      group.visible = false;
+      fg.scene().add(group);
+      return [source, { source, group, core, label, count: 0 }];
+    }));
+    let cloud = null; // { x, y, z, radius } of the shown notes, plus the harness ring when there is one
+    const placeHarnesses = () => {
+      const notes = data.nodes.filter(node => node.x !== undefined && used(node));
+      if (!notes.length) return;
+      const x = notes.reduce((sum, node) => sum + node.x, 0) / notes.length, y = notes.reduce((sum, node) => sum + node.y, 0) / notes.length;
+      const z = notes.reduce((sum, node) => sum + (node.z || 0), 0) / notes.length;
+      const radius = Math.max(...notes.map(node => Math.hypot(node.x - x, node.y - y, (node.z || 0) - z) + node.view.size));
+      const shownHarnesses = [...harnesses.values()].filter(harness => harness.count > 0), ring = radius * 1.2 + 30;
+      shownHarnesses.forEach((harness, i) => {
+        const angle = Math.PI / 2 + (2 * Math.PI * i) / shownHarnesses.length; // evenly spaced, first at the top
+        harness.group.position.set(x + ring * Math.cos(angle), y + ring * Math.sin(angle), z);
+      });
+      for (const harness of harnesses.values()) harness.group.visible = harness.count > 0;
+      cloud = { x, y, z, radius: shownHarnesses.length ? ring + 20 : radius };
+      wake();
+    };
+    // shortcut: the log keeps seven days, so the 30-day window counts seven days of touches; read daily counts per source if that matters.
+    const countHarnesses = () => {
+      const from = Date.now() - Math.min(WINDOW_DAYS[latest.current.heatWindow], 7) * DAY;
+      for (const harness of harnesses.values()) harness.count = 0;
+      for (const event of events) if (event.at >= from && harnesses.has(event.source)) harnesses.get(event.source).count++;
+      placeHarnesses();
+    };
+    // Frame the notes and the harness ring (zoomToFit only knows the notes). The ring lies across the camera's view;
+    // the top third stays clear for the controls and key, and a tenth at the bottom for the timeline.
+    const fitAll = () => {
+      if (!cloud) return fg.zoomToFit(reduced ? 0 : 400, 40);
+      const camera = fg.camera(), tanV = Math.tan((camera.fov * Math.PI) / 360), tanH = tanV * camera.aspect;
+      const dist = Math.max((2 * cloud.radius) / 1.133 / tanV, cloud.radius / tanH), y = cloud.y + cloud.radius - (dist * tanV) / 3;
+      fg.cameraPosition({ x: cloud.x, y, z: cloud.z + dist }, { x: cloud.x, y, z: cloud.z }, reduced ? 0 : 400);
+    };
+    // Harness tooltips: the library only raycasts its own nodes, so these use the canvas's native title.
+    const raycaster = new Raycaster(), pointer = new Vector2();
+    const hoverHarness = event => {
+      const rect = mount.getBoundingClientRect();
+      pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(pointer, fg.camera());
+      const shownHarnesses = [...harnesses.values()].filter(harness => harness.group.visible);
+      const hit = raycaster.intersectObjects(shownHarnesses.map(harness => harness.core))[0];
+      const harness = hit && shownHarnesses.find(item => item.core === hit.object);
+      mount.title = harness ? `${harness.source} · ${harness.count} touches in window` : '';
+    };
+    mount.addEventListener('pointermove', hoverHarness, { passive: true });
+
+    // Ribbons: camera-facing strips rebuilt on the CPU each frame into one buffer allocated up front, so every
+    // strip in a pool shares one draw call. `add` takes a fixed number of points; `style(t)` gives the half-width
+    // (world units, or CSS pixels when `pixels` is set) and opacity at each point, t running 0..1 along the strip.
+    const ribbons = (strips, points, map) => {
+      const geometry = new BufferGeometry(), vertices = strips * points * 2, index = [];
+      geometry.setAttribute('position', new BufferAttribute(new Float32Array(vertices * 3), 3));
+      geometry.setAttribute('uv', new BufferAttribute(new Float32Array(vertices * 2), 2));
+      geometry.setAttribute('color', new BufferAttribute(new Float32Array(vertices * 4), 4)); // alpha per vertex
+      for (let strip = 0; strip < strips; strip++) {
+        for (let i = 0; i < points - 1; i++) { const a = (strip * points + i) * 2; index.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      }
+      geometry.setIndex(index);
+      geometry.setDrawRange(0, 0);
+      const mesh = new Mesh(geometry, new MeshBasicMaterial({ map, vertexColors: true, transparent: true, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }));
+      mesh.frustumCulled = false; // rebuilt every frame, so its bounds are never current
+      mesh.raycast = () => {};
+      fg.scene().add(mesh);
+      const { position, uv, color } = geometry.attributes, tangent = new Vector3(), view = new Vector3(), side = new Vector3();
+      let count = 0;
+      return {
+        mesh,
+        begin() { count = 0; },
+        add(pts, { r, g, b }, style, uPerUnit = 0, pixels = false) {
+          if (count === strips) return;
+          const camera = fg.camera(), eye = camera.position;
+          // World units per CSS pixel at unit distance, so pixel widths stay the same at any zoom.
+          const perPixel = pixels ? (2 * Math.tan((camera.fov * Math.PI) / 360)) / (mount.clientHeight || 1) : 0;
+          let along = 0;
+          pts.forEach((p, i) => {
+            const prev = pts[Math.max(0, i - 1)], next = pts[Math.min(points - 1, i + 1)];
+            if (i) along += p.distanceTo(prev);
+            tangent.subVectors(next, prev);
+            view.subVectors(eye, p);
+            const scale = pixels ? view.length() * perPixel : 1;
+            side.crossVectors(tangent, view).normalize();
+            const [size, alpha] = style(i / (points - 1)), half = size * scale, v = (count * points + i) * 2;
+            for (const edge of [0, 1]) {
+              const sign = edge ? -half : half;
+              position.setXYZ(v + edge, p.x + side.x * sign, p.y + side.y * sign, p.z + side.z * sign);
+              uv.setXY(v + edge, along * uPerUnit, edge);
+              color.setXYZW(v + edge, r, g, b, alpha);
+            }
+          });
+          count++;
+        },
+        end() {
+          geometry.setDrawRange(0, count * (points - 1) * 6);
+          mesh.visible = count > 0; // three still issues a draw call for an empty range
+          position.needsUpdate = uv.needsUpdate = color.needsUpdate = true;
+        },
+      };
+    };
+    const BEAM_POINTS = 17, STREAK_POINTS = TRAIL;
+    const beamRibbons = ribbons(BEAM_CAP, BEAM_POINTS, flowMap); // the beams, with light flowing along them
+    const streaks = ribbons(BEAM_CAP + Object.keys(AGENT_COLORS).length, STREAK_POINTS, streakMap); // spark tails and orb trails
+    const beamPts = Array.from({ length: BEAM_POINTS }, () => new Vector3());
+    const streakPts = Array.from({ length: STREAK_POINTS }, () => new Vector3());
+    // A quadratic arc from the harness to the note, bowed outward from the graph's centre, so beams fan out.
+    const control = new Vector3(), outward = new Vector3(), from = new Vector3(), to = new Vector3();
+    const arcAt = (t, out) => out.set(0, 0, 0).addScaledVector(from, (1 - t) ** 2).addScaledVector(control, 2 * (1 - t) * t).addScaledVector(to, t * t);
+    const aim = item => {
+      from.copy(item.harness.group.position);
+      to.set(item.node.x, item.node.y, item.node.z || 0);
+      control.addVectors(from, to).multiplyScalar(0.5);
+      outward.set(control.x - cloud.x, control.y - cloud.y, control.z - cloud.z);
+      if (outward.lengthSq() < 1) outward.set(0, 0, 1);
+      control.addScaledVector(outward.normalize(), from.distanceTo(to) * 0.3);
+    };
+    // One beam per harness and note: more touches within the fade keep it lit, a little stronger, with a new spark.
+    const beams = new Map(); // `${source}|${path}` -> { harness, node, event, color, style, boost, last, spark, arrived }
+    let beamsShown = false;
+    const strongest = (a, b) => (BEAM_STYLE[a]?.[0] ?? 0) >= (BEAM_STYLE[b]?.[0] ?? 0) ? a : b;
+    const beam = event => {
+      const harness = harnesses.get(event.source), node = placed(event.path);
+      if (!harness?.group.visible || !node || !used(node) || !cloud) return false;
+      const key = `${event.source}|${event.path}`, now = performance.now(), item = beams.get(key);
+      beams.delete(key); // re-inserted last, so the cap drops the beam touched longest ago
+      beams.set(key, item ? { ...item, event, kind: strongest(item.kind, event.kind), boost: Math.min(1.6, item.boost + 0.15), last: now, spark: now, arrived: false }
+        : { harness, node, event, kind: event.kind, color: new Color(colorOf(event)), boost: 1, last: now, spark: now, arrived: false });
+      if (beams.size > BEAM_CAP) beams.delete(beams.keys().next().value);
+      harness.flash = now;
+      wake();
+      return true;
+    };
+    const stepBeams = now => {
+      if (!beams.size && !beamsShown) return false;
+      const travel = reduced ? 0 : BEAM_TRAVEL; // reduced motion: no spark or flow; the arc appears and fades
+      if (!reduced) flowMap.offset.x = (-now / 1000) * BEAM_FLOW;
+      beamRibbons.begin();
+      for (const [key, item] of beams) {
+        const fade = 1 - Math.max(0, now - item.last - travel) / BEAM_FADE;
+        if (fade <= 0) { beams.delete(key); continue; }
+        const [strength, width] = BEAM_STYLE[item.kind] ?? BEAM_STYLE.read, alpha = Math.min(1, strength * item.boost) * fade;
+        aim(item);
+        beamPts.forEach((p, i) => arcAt(i / (BEAM_POINTS - 1), p));
+        beamRibbons.add(beamPts, item.color, t => [(width / 2) * (1 - 0.6 * t), alpha], 1 / 30, true); // tapers toward the note
+        const t = travel ? Math.min(1, (now - item.spark) / travel) : 1;
+        if (t < 1) {
+          // The spark: a short comet along the arc, widest and brightest at its head.
+          const head = t * t * (3 - 2 * t), tail = Math.max(0, head - 0.2);
+          streakPts.forEach((p, i) => arcAt(tail + ((head - tail) * i) / (STREAK_POINTS - 1), p));
+          streaks.add(streakPts, item.color, s => [width * 1.3 * s, s], 0, true);
+        } else if (!item.arrived) { item.arrived = true; pulse(item.event.path, item.event.kind, colorOf(item.event)); }
+      }
+      beamRibbons.end();
+      for (const harness of harnesses.values()) {
+        const flash = reduced ? 0 : Math.max(0, 1 - (now - (harness.flash || 0)) / 400); // the harness end flashes as a spark leaves
+        harness.core.scale.setScalar(9 * (1 + 0.4 * flash));
+      }
+      beamsShown = beams.size > 0;
+      return beamsShown;
+    };
+    const disposeHarnesses = () => {
+      mount.removeEventListener('pointermove', hoverHarness);
+      for (const { group, core, label } of harnesses.values()) {
+        fg.scene().remove(group);
+        core.material.dispose();
+        label.material.map.dispose();
+        label.material.dispose();
+      }
+      for (const { mesh } of [beamRibbons, streaks]) { fg.scene().remove(mesh); mesh.geometry.dispose(); mesh.material.dispose(); }
+      harnessShape.dispose();
+    };
+
     // A gentle pull toward each workspace's centre, so workspaces read as regions without overriding links.
     fg.d3Force('cluster', alpha => {
       const centres = new Map();
@@ -255,40 +451,28 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       // A slow answer for a window the user has already left is dropped.
       if (disposed || !body?.healthy || body.window !== latest.current.heatWindow) return;
       heat = new Map(body.counts);
+      countHarnesses(); // the window decides which harnesses show
       paint();
       cullLabels(); // heat resizes nodes, which moves their labels
       if (latest.current.usedOnly) filter();
     });
 
-    // One orb per agent: it flies to each note the agent touches, in event order, and pulses it on arrival.
-    const orbs = new Map(); // source -> { sprite, dots, history, queue, leg, pos, idleSince }
-    const glowSprite = (material, size) => {
-      const sprite = new Sprite(material);
-      sprite.scale.setScalar(size);
-      sprite.raycast = () => {};
-      return sprite;
-    };
+    // One orb per agent: it flies to each note the agent touches, in event order, and bursts it on arrival.
+    // It is a small copy of its harness's core (same shape and material), so it reads as that harness moving.
+    const orbs = new Map(); // source -> { body, color, history, queue, beamed, leg, pos, idleSince }
+    const ORB_SIZE = 4.5;
     const makeOrb = source => {
-      const color = new Color(AGENT_COLORS[source] || WRITE_COLOR);
-      // A small bright core with a tight glow, whiter than the agent's ring so the moving body stands out.
-      const sprite = glowSprite(new SpriteMaterial({ map: dot, color: color.clone().lerp(white, 0.35), blending: AdditiveBlending, depthWrite: false, transparent: true }), 8);
-      // The trail is a comet of shrinking dots on recent positions; WebGL lines are always 1px.
-      const trailMaterial = new SpriteMaterial({ map: dot, color, blending: AdditiveBlending, depthWrite: false, transparent: true });
-      const dots = Array.from({ length: TRAIL }, (_, i) => glowSprite(trailMaterial, 6 * (1 - i / TRAIL)));
-      for (const dot of dots) dot.visible = false;
-      fg.scene().add(sprite, ...dots);
-      return { sprite, dots, history: [], queue: [], leg: null, pos: null, idleSince: 0 };
+      const body = new Mesh(harnessShape, harnesses.get(source).core.material);
+      body.scale.setScalar(ORB_SIZE);
+      body.raycast = () => {};
+      fg.scene().add(body);
+      return { body, color: new Color(AGENT_COLORS[source]), history: [], queue: [], beamed: new Set(), leg: null, pos: null, idleSince: 0 };
     };
-    const disposeOrbs = () => {
-      for (const { sprite, dots } of orbs.values()) {
-        fg.scene().remove(sprite, ...dots);
-        sprite.material.dispose();
-        dots[0].material.dispose(); // shared by every dot
-      }
-      orbs.clear();
-    };
+    // The harness owns the orb's geometry and material, so only the mesh leaves the scene here.
+    const disposeOrbs = () => { for (const { body } of orbs.values()) fg.scene().remove(body); orbs.clear(); };
     const placed = path => { const node = byPath.get(path); return node?.x === undefined ? null : node; };
-    const arrive = (orb, event, now) => { orb.idleSince = now; pulse(event.path, event.kind, colorOf(event)); };
+    // A beamed event bursts when its spark lands, so the orb does not burst it again.
+    const arrive = (orb, event, now) => { orb.idleSince = now; if (!orb.beamed.delete(event)) pulse(event.path, event.kind, colorOf(event)); };
     const stepOrb = (orb, now) => {
       if (!orb.leg && orb.queue.length) {
         const event = orb.queue.shift(), target = placed(event.path);
@@ -304,18 +488,17 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       if (!orb.pos) return orb.queue.length > 0;
       const quiet = orb.leg || orb.queue.length ? 0 : now - orb.idleSince;
       const opacity = Math.max(0, Math.min(1, 1 - (quiet - ORB_IDLE) / ORB_FADE));
-      orb.sprite.position.set(orb.pos.x, orb.pos.y, orb.pos.z);
-      orb.sprite.material.opacity = opacity;
-      orb.sprite.visible = opacity > 0;
-      // Every other frame's position, newest first; a resting orb's trail shrinks into it. Reduced motion: no trail.
-      orb.history.unshift(orb.leg ? { ...orb.pos } : null);
-      orb.history.length = Math.min(orb.history.length, TRAIL * 2);
-      orb.dots.forEach((dot, i) => {
-        const point = orb.history[i * 2];
-        dot.visible = !reduced && Boolean(point);
-        if (point) dot.position.set(point.x, point.y, point.z);
-      });
-      orb.dots[0].material.opacity = 0.5 * opacity;
+      orb.body.position.set(orb.pos.x, orb.pos.y, orb.pos.z);
+      orb.body.scale.setScalar(ORB_SIZE * opacity); // shrinks away: the material is shared with the harness
+      orb.body.visible = opacity > 0;
+      // The trail: a fading streak through the last frames' positions, newest first; it shrinks into a resting orb.
+      orb.history.unshift(orb.leg ? new Vector3(orb.pos.x, orb.pos.y, orb.pos.z) : null);
+      orb.history.length = Math.min(orb.history.length, TRAIL);
+      const end = orb.history.indexOf(null), length = end === -1 ? orb.history.length : end;
+      if (!reduced && length > 1) {
+        streakPts.forEach((p, i) => p.copy(orb.history[Math.min(length - 1, STREAK_POINTS - 1 - i)])); // oldest first
+        streaks.add(streakPts, orb.color, t => [2.4 * t, 0.8 * t * opacity]);
+      }
       return opacity > 0;
     };
     const report = () => latest.current.onReplay({ cursor, playing });
@@ -349,12 +532,20 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         view.burst.scale.setScalar(view.size * RING * (reduced ? 1.15 : 1 + (spread - 1) * t));
         view.burst.material.opacity = reduced ? strength : strength * (1 - t);
       }
-      let busy = playing || pulses.size > 0;
+      streaks.begin();
+      let busy = stepBeams(now) || playing || pulses.size > 0;
       for (const orb of orbs.values()) busy = stepOrb(orb, now) || busy;
+      streaks.end();
       // An arrival's pulse may already have woken the next frame; never run two loops.
       if (disposed || frame) return;
       if (busy || now - lastWake < SETTLE || now - engineAt < SETTLE) frame = requestAnimationFrame(tick);
-      else { paused = true; fg.pauseAnimation(); } // nothing moves: stop the library's every-frame render until the next wake()
+      else { // nothing moves: stop the library's every-frame render until the next wake()
+        paused = true;
+        fg.pauseAnimation();
+        // One last frame, so a camera tween that finished after the library's last frame (slow or background tabs) shows, with its labels.
+        cullLabels();
+        fg.renderer().render(fg.scene(), fg.camera());
+      }
     };
     // Anything that changes the picture calls wake(): the next frame restarts the library's render loop and keeps
     // it running until SETTLE ms after the last change, the layout settles and no pulse, orb or replay is moving.
@@ -371,11 +562,13 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     };
     const visit = event => {
       if (disposed || !byPath.has(event.path)) return;
+      if (!harnesses.has(event.source)) return pulse(event.path, event.kind, colorOf(event)); // no harness, so no orb
       if (!orbs.has(event.source)) orbs.set(event.source, makeOrb(event.source));
       const orb = orbs.get(event.source);
       orb.queue.push(event);
+      if (beam(event)) orb.beamed.add(event);
       // A burst far larger than the orb can fly (a big search, fast replay) pulses the overflow in place.
-      while (orb.queue.length > ORB_QUEUE) { const skipped = orb.queue.shift(); pulse(skipped.path, skipped.kind, colorOf(skipped)); }
+      while (orb.queue.length > ORB_QUEUE) { const skipped = orb.queue.shift(); if (!orb.beamed.delete(skipped)) pulse(skipped.path, skipped.kind, colorOf(skipped)); }
       wake();
     };
     // Live pulses wait while scrubbing or replaying, then play when the view returns to Live.
@@ -385,7 +578,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       later.push(show);
       if (later.length > 500) later.shift();
     };
-    const halt = () => { for (const orb of orbs.values()) { orb.queue.length = 0; orb.leg = null; } };
+    const halt = () => { for (const orb of orbs.values()) { orb.queue.length = 0; orb.beamed.clear(); orb.leg = null; } };
     const seek = time => {
       cursor = Math.min(time, Date.now());
       replayGlow = new Map();
@@ -419,13 +612,11 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       if (disposed || !body?.healthy) return;
       // `activity` (last use per note, older than the log) seeds the rings; `events` drive bursts.
       for (const item of body.activity) remember(item.path, { at: Date.parse(item.at), source: item.source, kind: item.kind });
-      for (const item of body.events) {
-        const event = { path: item.path, at: Date.parse(item.at), source: item.source, kind: item.kind };
-        events.push(event);
-        remember(event.path, event);
-        if (live) whenLive(() => visit(event));
-      }
+      const fresh = body.events.map(item => ({ path: item.path, at: Date.parse(item.at), source: item.source, kind: item.kind }));
+      for (const event of fresh) { events.push(event); remember(event.path, event); }
       since = [since, body.activity.at(-1)?.at, body.events.at(-1)?.at].filter(Boolean).sort().at(-1);
+      countHarnesses(); // before the visits, so a harness's first event already has its node to beam from
+      if (live) for (const event of fresh) whenLive(() => visit(event));
       paint();
     };
     const fetchActivity = () => fetch(`/api/activity?since=${encodeURIComponent(since)}`).then(r => (r.ok ? r.json() : null)).catch(() => null);
@@ -454,7 +645,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     let fitted = false;
     fg.onEngineStop(() => {
       cullLabels(); // also runs after a visibility change, which brings back labelled nodes
-      if (!fitted) { fitted = true; fg.zoomToFit(reduced ? 0 : 400, 40); }
+      placeHarnesses(); // the settled layout decides the ring
+      if (!fitted) { fitted = true; fitAll(); }
       wake(); // render the settled frame (and the zoom tween)
     });
     let flyingUntil = 0, followed = null;
@@ -515,6 +707,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       unsubscribe();
       sceneRef.current = flyRef.current = null;
       disposeOrbs(); // added to the scene directly, so _destructor does not free them
+      disposeHarnesses();
       fg.controls().removeEventListener('change', onCamera);
       fg.controls().removeEventListener('start', wake);
       for (const type of pointerEvents) mount.removeEventListener(type, wake);
@@ -522,7 +715,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       fg._destructor();
       renderer.forceContextLoss();
       ring.dispose();
-      dot.dispose();
+      flowMap.dispose();
+      streakMap.dispose();
       unitSphere.dispose();
       for (const material of glass.values()) material.dispose();
       mount.replaceChildren();
@@ -569,7 +763,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
           </label>
         </div>
         <div className="graph-3d-key">
-          <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now</p>
+          <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now · Beam: harness touching a note now · Orb: an agent moving between the notes it touches, in order; the streak behind it is its trail</p>
           <ul aria-label="Agent ring colours">
             {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
               <li key={name}><span className="graph-3d-ring" style={{ color }} />{name === 'write' ? 'unlogged change' : name}</li>

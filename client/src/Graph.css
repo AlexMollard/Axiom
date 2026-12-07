@@ -34,7 +34,7 @@
 .workspace-graph .scene-container .grabbable:active { cursor: grabbing; }
 /* Controls and legend share a wrapping row, so narrow panes stack them instead of overlapping. */
 .workspace-graph .graph-3d-top { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 6px; pointer-events: none; }
-.workspace-graph .graph-3d-key { max-width: 360px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface) 85%, transparent); color: var(--fg-secondary); font-size: 11px; line-height: 1.4; pointer-events: none; }
+.workspace-graph .graph-3d-key { max-width: 400px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface) 85%, transparent); color: var(--fg-secondary); font-size: 11px; line-height: 1.4; pointer-events: none; }
 .workspace-graph .graph-3d-key p { margin: 0 0 4px; }
 .workspace-graph .graph-3d-key ul { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; padding: 0; list-style: none; }
 .workspace-graph .graph-3d-key li { display: inline-flex; align-items: center; gap: 5px; }
