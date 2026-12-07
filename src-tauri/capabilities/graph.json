@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "graph",
+  "description": "The popped-out 3D graph window: read-only, it can only hand a note to the main window",
+  "windows": ["graph"],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*/*",
+      "http://localhost:*/*"
+    ]
+  },
+  "permissions": [
+    "allow-desktop-focus-main-route"
+  ]
+}

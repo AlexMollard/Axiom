@@ -141,6 +141,13 @@ export async function openDetachedWindow(routeUrl, title) {
   return invokeDesktop('desktop_open_note_window', { routeUrl, title });
 }
 
+// One graph window: the desktop app focuses it (moving it to this scope), the browser reuses the named window.
+export async function openGraphWindow(project) {
+  if (isDesktop()) return invokeDesktop('desktop_open_graph_window', { project });
+  window.open(`/?view=graph3d&popout=1&project=${encodeURIComponent(project)}`, 'axiom-graph', 'popup,width=1280,height=800');
+  return null;
+}
+
 export async function focusMainRoute(routeUrl) {
   return invokeDesktop('desktop_focus_main_route', { routeUrl });
 }
@@ -179,13 +186,20 @@ export async function fetchCsrfToken(forceRefresh = false) {
   return cachedCsrfToken;
 }
 
-// Notes this window saved, so live views can tell its own saves from agent or external changes.
+// Notes this app saved, so live views can tell its own saves from agent or external changes.
+// Shared with its other windows, so a popped-out graph does not call the main window's saves outside changes.
 const ownSaves = new Map();
+const savesChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('axiom-own-saves') : null;
+if (savesChannel) savesChannel.onmessage = ({ data }) => { if (typeof data?.path === 'string') ownSaves.set(data.path, Date.now()); };
+savesChannel?.unref?.(); // Node only (tests): an open channel would keep the process alive
 export const savedHere = (path, withinMs = 5000) => Date.now() - (ownSaves.get(path) ?? -Infinity) < withinMs;
 
 export async function apiMutate(url, { method = 'POST', body, signal } = {}) {
   // Marked before sending: the vault watcher's event can arrive before this response.
-  if (url === '/api/note' && typeof body?.path === 'string') ownSaves.set(body.path, Date.now());
+  if (url === '/api/note' && typeof body?.path === 'string') {
+    ownSaves.set(body.path, Date.now());
+    savesChannel?.postMessage({ path: body.path });
+  }
   let token = await fetchCsrfToken(false);
   const execute = async csrfToken => {
     const response = await fetch(url, {

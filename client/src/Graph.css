@@ -30,6 +30,18 @@
 .workspace-graph.is-expanded .graph-toolbar { margin-bottom: 12px; }
 .workspace-graph.is-expanded .graph-main { grid-template-columns: minmax(0, 1fr); }
 .workspace-graph.is-expanded .graph-canvas, .workspace-graph.is-expanded .graph-3d { height: var(--graph-height, clamp(460px, 65vh, 800px)); min-height: 0; }
+/* Popped out: the 3D view fills its own window; the bar and timeline show on hover or keyboard focus, the key folds away. */
+.graph-popout { height: 100vh; overflow: hidden; }
+.workspace-graph.is-popout { height: 100%; }
+.workspace-graph.is-popout > [role="status"], .workspace-graph.is-popout > [role="alert"], .workspace-graph.is-popout > .graph-empty { margin: 0; padding: 16px; }
+.workspace-graph.is-popout .graph-main { display: block; height: 100%; border: 0; border-radius: 0; }
+.workspace-graph.is-popout .graph-3d { height: 100%; }
+.workspace-graph.is-popout :is(.graph-3d-bar, .graph-3d-timeline) { opacity: 0; transition: opacity 0.2s; }
+.workspace-graph.is-popout :is(.graph-3d-bar, .graph-3d-timeline):is(:hover, :focus-within) { opacity: 1; }
+.workspace-graph.is-popout .graph-3d-key { pointer-events: auto; }
+.workspace-graph.is-popout .graph-3d-key summary { cursor: pointer; color: var(--fg); font-weight: 600; }
+.workspace-graph.is-popout .graph-3d-key[open] summary { margin-bottom: 4px; }
+.workspace-graph.is-popout .graph-3d-key summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .workspace-graph .graph-3d:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .workspace-graph .graph-3d-mount { position: absolute; inset: 0; overflow: hidden; }
 /* 3d-force-graph injects these as a <style> element, which the app's CSP blocks; so they live here. */

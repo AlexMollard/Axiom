@@ -16,6 +16,14 @@ test('note saves from this window are marked so live views can skip their own ch
   assert.equal(savedHere('Agents/Other.md'), false);
 });
 
+test('a save in another window of the app counts as saved here too', async () => {
+  const otherWindow = new BroadcastChannel('axiom-own-saves');
+  otherWindow.postMessage({ path: 'Agents/Elsewhere.md' });
+  otherWindow.close();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(savedHere('Agents/Elsewhere.md'), true);
+});
+
 test('renderLocalMarkdown resolves wikilinks, relative links, heading ids, and strips XSS', () => {
   const notes = [
     { path: 'Home.md', title: 'Home' },

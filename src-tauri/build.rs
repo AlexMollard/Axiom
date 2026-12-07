@@ -19,6 +19,7 @@ fn main() {
                 "desktop_notify",
                 "desktop_set_tray_state",
                 "desktop_open_note_window",
+                "desktop_open_graph_window",
                 "desktop_toggle_quick_overlay",
                 "desktop_focus_main_route",
                 "desktop_hide_quick_overlay",

@@ -4,7 +4,10 @@ import '@fontsource-variable/manrope';
 import '@fontsource-variable/jetbrains-mono';
 import './styles.css';
 
-const isQuickMode = new URLSearchParams(location.search).get('desktopMode') === 'quick';
+const params = new URLSearchParams(location.search);
+const isQuickMode = params.get('desktopMode') === 'quick';
+// A popped-out 3D graph (its own window, often on a second monitor) loads only the graph, not the app shell.
+const isGraphPopout = params.get('view') === 'graph3d' && params.get('popout') === '1';
 if (isQuickMode) {
   document.documentElement.classList.add('quick-mode');
   if (typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__)) {
@@ -22,11 +25,14 @@ window.addEventListener('vite:preloadError', event => {
   location.reload();
 });
 
-const RootView = lazy(() => (isQuickMode ? import('./QuickOverlay.jsx') : import('./App.jsx')));
+// Its own lazy(): Vite preloads one dependency list per lazy() call, and the pop-out needs the graph's CSS, not the app's.
+const RootView = isGraphPopout
+  ? lazy(() => import('./GraphPopout.jsx'))
+  : lazy(() => (isQuickMode ? import('./QuickOverlay.jsx') : import('./App.jsx')));
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <Suspense fallback={<div className="boot">{isQuickMode ? 'Loading quick switcher...' : 'Reading your vault...'}</div>}>
+    <Suspense fallback={<div className="boot">{isQuickMode ? 'Loading quick switcher...' : isGraphPopout ? 'Opening workspace graph…' : 'Reading your vault...'}</div>}>
       <RootView />
     </Suspense>
   </React.StrictMode>

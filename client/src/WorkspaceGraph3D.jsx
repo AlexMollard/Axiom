@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
 import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Euler, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, MeshLambertMaterial, MOUSE, Raycaster, RepeatWrapping, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3 } from 'three';
-import { CircleHelp, Clapperboard, Pause, Play } from 'lucide-react';
+import { CircleHelp, Clapperboard, Pause, PictureInPicture2, Play } from 'lucide-react';
 import { cameraKey, clampPitch, flyVector, nextFlySpeed, speedLabel } from './camera-controls.mjs';
 import { createShots } from './cinematic-shots.mjs';
 import { subscribeVaultEvents } from './live-sync.mjs';
@@ -183,7 +183,7 @@ function ActivityLog({ rows, replay, notes, open, onOpen, cinematic, onPick }) {
   );
 }
 
-export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, popout = false }) {
+export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, onPopOut, popout = false }) {
   const mountRef = useRef(null);
   const latest = useRef({});
   const sceneRef = useRef(null);
@@ -196,13 +196,14 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const [help, setHelp] = useState(false);
   const [toast, setToast] = useState('');
   const [titles, setTitles] = useState(() => readSwitch('axiom-graph3d-titles', true));
-  // A popped-out graph keeps its own Cinematic switch (on by default), so it does not turn the main window cinematic.
+  // A popped-out graph keeps its own Cinematic and log switches (on by default), so neither window flips the other's.
   const cineKey = popout ? 'axiom-graph3d-cinematic-popout' : 'axiom-graph3d-cinematic';
+  const logKey = popout ? 'axiom-graph3d-log-popout' : 'axiom-graph3d-log';
   const [cinematic, setCinematic] = useState(() => readSwitch(cineKey, popout));
   const [cineResume, setCineResume] = useState(0); // epoch ms a paused Cinematic camera resumes at
   const [, setClock] = useState(0);
   const [log, setLog] = useState({ live: [], replay: [] });
-  const [logOpen, setLogOpen] = useState(() => readSwitch('axiom-graph3d-log', true));
+  const [logOpen, setLogOpen] = useState(() => readSwitch(logKey, true));
   latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, titles, cinematic, onReplay: setReplay, onCinePause: setCineResume,
     onLog: (mode, rows) => setLog(value => ({ ...value, [mode]: rows })) };
 
@@ -1160,7 +1161,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   }, [heatWindow]);
   useEffect(() => { sceneRef.current?.filter(); }, [usedOnly]);
   useEffect(() => { saveSwitch('axiom-graph3d-titles', titles); sceneRef.current?.relabel(); }, [titles]);
-  useEffect(() => saveSwitch('axiom-graph3d-log', logOpen), [logOpen]);
+  useEffect(() => saveSwitch(logKey, logOpen), [logOpen, logKey]);
   useEffect(() => { saveSwitch(cineKey, cinematic); setCineResume(0); sceneRef.current?.cinematic(); }, [cinematic, cineKey]);
   // The paused chip's countdown: one update a second, only while paused.
   useEffect(() => {
@@ -1180,9 +1181,19 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const end = Date.now(), start = end - (heatWindow === '24h' ? DAY : 7 * DAY);
   const at = replay.cursor ?? end;
   const when = replay.cursor === null ? 'Live' : new Date(at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const key = (
+    <>
+      <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now · Beam: harness touching a note now · Orb: an agent moving between the notes it touches, in order; the streak behind it is its trail · Path: an agent's recent route between notes</p>
+      <ul aria-label="Agent ring colours">
+        {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
+          <li key={name}><span className="graph-3d-ring" style={{ color }} />{name === 'write' ? 'unlogged change' : name}</li>
+        ))}
+      </ul>
+    </>
+  );
 
   return (
-    <div className="graph-3d" tabIndex={0} role="group" aria-label="3D knowledge graph. Drag to orbit, scroll to zoom, hold the right button and use W A S D to fly. F frames the selected note, A frames everything; the Camera controls button lists the rest. Use the note list below for keyboard selection, Enter opens the selected note." onKeyDown={onKeyDown}>
+    <div className="graph-3d" tabIndex={0} role="group" aria-label={`3D knowledge graph. Drag to orbit, scroll to zoom, hold the right button and use W A S D to fly. F frames the selected note, A frames everything; the Camera controls button lists the rest. ${popout ? 'Activity log rows select their note' : 'Use the note list below for keyboard selection'}, Enter opens the selected note.`} onKeyDown={onKeyDown}>
       <div className="graph-3d-mount" ref={mountRef} />
       <div className="graph-3d-toast" role="status">{toast}</div>
       {cinematic && cineResume > Date.now() && (
@@ -1212,6 +1223,11 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
             title="While Live, the camera drifts around the graph and eases toward live activity; any camera input pauses it">
             <Clapperboard size={14} aria-hidden="true" /> Cinematic
           </button>
+          {onPopOut && !popout && (
+            <button type="button" className="graph-3d-switch" onClick={onPopOut} title="Open the 3D graph in its own window, Cinematic and the activity log on">
+              <PictureInPicture2 size={14} aria-hidden="true" /> Pop out
+            </button>
+          )}
           <button type="button" className="graph-3d-help-toggle" aria-label="Camera controls" aria-expanded={help} aria-controls="graph-3d-help" onClick={() => setHelp(value => !value)}>
             <CircleHelp size={16} />
           </button>
@@ -1230,14 +1246,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
             </div>
           )}
         </div>
-        <div className="graph-3d-key">
-          <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now · Beam: harness touching a note now · Orb: an agent moving between the notes it touches, in order; the streak behind it is its trail · Path: an agent's recent route between notes</p>
-          <ul aria-label="Agent ring colours">
-            {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
-              <li key={name}><span className="graph-3d-ring" style={{ color }} />{name === 'write' ? 'unlogged change' : name}</li>
-            ))}
-          </ul>
-        </div>
+        {popout ? <details className="graph-3d-key" open><summary>Key</summary>{key}</details> : <div className="graph-3d-key">{key}</div>}
       </div>
       <div className="graph-3d-timeline" role="group" aria-label="Activity replay">
         <button type="button" aria-label={replay.playing ? 'Pause replay' : 'Play replay'} onClick={() => (replay.playing ? sceneRef.current?.pause() : sceneRef.current?.play(speed))}>

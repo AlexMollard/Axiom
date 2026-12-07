@@ -434,6 +434,53 @@ pub async fn desktop_open_note_window(
     Ok(())
 }
 
+/// The popped-out 3D graph: one window, labelled `graph`, on the app's own loopback origin.
+/// Only the workspace id comes from the page; the URL is built here, so it cannot point elsewhere.
+#[tauri::command]
+pub async fn desktop_open_graph_window(
+    app: AppHandle,
+    state: State<'_, AppRuntime>,
+    project: String,
+) -> Result<(), String> {
+    let mut url: url::Url = state
+        .backend
+        .base_url()
+        .parse()
+        .map_err(|e| format!("Invalid graph window URL: {e}"))?;
+    // desktopMode marks a shell window, as for the others: the backend serves the interface only to those.
+    url.query_pairs_mut()
+        .append_pair("desktopMode", "graph")
+        .append_pair("view", "graph3d")
+        .append_pair("popout", "1")
+        .append_pair("project", &project);
+    if let Some(existing) = app.get_webview_window("graph") {
+        // Popped out again from another workspace: show that one rather than open a second window.
+        if existing.url().map(|current| current != url).unwrap_or(true) {
+            let _ = existing.navigate(url);
+        }
+        let _ = existing.show();
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let mut builder = WebviewWindowBuilder::new(&app, "graph", WebviewUrl::External(url.clone()))
+        .title("Axiom Graph")
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(640.0, 440.0)
+        .background_color(tauri::window::Color(0x16, 0x16, 0x16, 0xff));
+    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+        builder = builder
+            .icon(icon)
+            .map_err(|e| format!("Could not set graph window icon: {e}"))?;
+    }
+    let graph_win = builder
+        .build()
+        .map_err(|e| format!("Could not open graph window: {e}"))?;
+    crate::win_native::apply_win11_window_polish(&graph_win);
+    crate::win_native::attach_webview_crash_recovery(&graph_win, url.to_string());
+    Ok(())
+}
+
 #[tauri::command]
 pub fn desktop_toggle_quick_overlay(app: AppHandle) -> Result<(), String> {
     toggle_quick_overlay(&app);

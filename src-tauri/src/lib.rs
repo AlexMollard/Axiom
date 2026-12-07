@@ -188,6 +188,7 @@ pub fn run() {
             commands::desktop_notify,
             commands::desktop_set_tray_state,
             commands::desktop_open_note_window,
+            commands::desktop_open_graph_window,
             commands::desktop_toggle_quick_overlay,
             commands::desktop_focus_main_route,
             commands::desktop_hide_quick_overlay,

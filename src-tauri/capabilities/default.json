@@ -39,6 +39,7 @@
     "allow-desktop-notify",
     "allow-desktop-set-tray-state",
     "allow-desktop-open-note-window",
+    "allow-desktop-open-graph-window",
     "allow-desktop-toggle-quick-overlay",
     "allow-desktop-focus-main-route",
     "allow-desktop-hide-quick-overlay",

@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useStat
 import { createGraphSimulation } from './graph-physics.mjs';
 import { ZoomIn, ZoomOut, Maximize, Search, ExternalLink, Columns2, Expand, Shrink } from 'lucide-react';
 import OpenInMenu from './OpenInMenu.jsx';
+import { openGraphWindow } from './desktop-bridge.mjs';
 import { workspaceColor } from './workspace-colors.mjs';
 import './Graph.css';
 
@@ -34,7 +35,7 @@ function makeGraph(data, isolates, references) {
   return { nodes, edges, sortedByDegree };
 }
 
-export default function WorkspaceGraph({ project, label, groups = [], onOpenNote, onOpenSplit, vaultName }) {
+export default function WorkspaceGraph({ project, label, groups = [], onOpenNote, onOpenSplit, vaultName, popout = false }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
@@ -48,7 +49,7 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
   const [settled, setSettled] = useState(null);
   const [listOpen, setListOpen] = useState(false);
   const [visible, setVisible] = useState(48);
-  const [mode3d, setMode3d] = useState(false);
+  const [mode3d, setMode3d] = useState(popout);
   const [expanded, setExpanded] = useState(false);
 
   const canvasRef = useRef(null);
@@ -594,6 +595,21 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
     return term ? graph.nodes.filter(node => node._search.includes(term)) : graph.nodes;
   }, [graph, query]);
 
+  // Popped out, the window holds only the 3D view; its own bar, key, timeline and log are the controls.
+  if (popout) return (
+    <section className="workspace-graph is-popout" aria-label={`${label} knowledge graph`}>
+      {error && <p role="alert">{error}</p>}
+      {!graph && !error && <p role="status">{data ? 'Laying out graph…' : 'Loading graph…'}</p>}
+      {graph && (!graph.nodes.length ? <p className="graph-empty">No notes in this workspace yet.</p> : (
+        <div className="graph-main">
+          <Suspense fallback={<p role="status">Loading 3D view…</p>}>
+            <WorkspaceGraph3D graph={graph} selected={selected} spotlight="" term="" onSelect={setSelected} onOpenNote={onOpenNote} popout />
+          </Suspense>
+        </div>
+      ))}
+    </section>
+  );
+
   return (
     <section className={expanded ? 'workspace-graph is-expanded' : 'workspace-graph'} aria-label={`${label} knowledge graph`}>
       {error && <p role="alert">{error}</p>}
@@ -676,6 +692,7 @@ export default function WorkspaceGraph({ project, label, groups = [], onOpenNote
                     onSelect={setSelected}
                     onOpenNote={onOpenNote}
                     onOpenSplit={onOpenSplit}
+                    onPopOut={() => openGraphWindow(project)}
                   />
                 </Suspense>
               )}
