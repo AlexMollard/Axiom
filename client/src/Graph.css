@@ -34,6 +34,9 @@
 .workspace-graph .scene-container .grabbable:active { cursor: grabbing; }
 .workspace-graph .graph-3d-legend { position: absolute; left: 10px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 6px 10px; list-style: none; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface) 85%, transparent); color: var(--fg-secondary); font-size: 11px; pointer-events: none; }
 .workspace-graph .graph-3d-legend li { display: inline-flex; align-items: center; gap: 5px; }
+.workspace-graph .graph-3d-bar { position: absolute; top: 10px; left: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--surface) 85%, transparent); }
+.workspace-graph .graph-3d-bar select { padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--fg); font: inherit; }
+.workspace-graph .graph-3d-bar select:focus-visible, .workspace-graph .graph-3d-bar input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .workspace-graph .graph-inspector { min-width: 0; max-height: clamp(460px, 65vh, 800px); overflow: auto; padding: 20px; border-left: 1px solid var(--border); color: var(--fg-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .workspace-graph .graph-inspector-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .workspace-graph .graph-inspector h3 { color: var(--fg); margin: 7px 0; }

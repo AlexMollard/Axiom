@@ -203,3 +203,17 @@ export async function getActivity(config, since, options = {}) {
     return {activity, events, truncated: events.length === EVENT_CAP};
   });
 }
+const HEAT_DAYS = {'24h': 1, '7d': 7, '30d': 30};
+// Uses per note in the window: deliveries from `daily`, plus agent writes from the log.
+export async function getHeat(config, window, options = {}) {
+  const days = HEAT_DAYS[window];
+  if (!days) { const error = new Error('Heat window must be 24h, 7d or 30d.'); error.status = 400; throw error; }
+  const now = nowOf(options), from = now.getTime() - days * DAY;
+  return readOnly(config, now, {window, counts: []}, (db, logged) => {
+    const counts = new Map();
+    // shortcut: daily is bucketed by UTC day, so a window counts every day it overlaps (24h can show up to 48h); count the event log instead if exact windows matter.
+    for (const row of db.prepare('SELECT path, SUM(count) AS count FROM daily WHERE day >= ? GROUP BY path').all(iso(new Date(from)).slice(0, 10))) counts.set(row.path, Number(row.count));
+    if (logged) for (const row of db.prepare("SELECT path, COUNT(*) AS count FROM events WHERE kind = 'write' AND at > ? GROUP BY path").all(iso(new Date(Math.max(from, now.getTime() - EVENT_DAYS * DAY))))) counts.set(row.path, (counts.get(row.path) || 0) + Number(row.count));
+    return {window, counts: [...counts]};
+  });
+}

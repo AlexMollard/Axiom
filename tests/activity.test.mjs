@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
-import {recordUsage, recordWrite, getActivity, getNoteUsage} from '../src/note-usage.mjs';
+import {recordUsage, recordWrite, getActivity, getHeat, getNoteUsage} from '../src/note-usage.mjs';
 import {writeNote, saveFromEditor} from '../src/memory.mjs';
 import {createServer} from '../src/server.mjs';
 
@@ -61,6 +61,25 @@ test('agent writes are logged with their source; editor, optimizer-style and fai
   await assert.rejects(fs.access(`${usageFile(config)}.gap`));
 });
 
+test('heat counts deliveries per window from daily plus logged writes, read-only', async t => {
+  const config = await fixture(t), day = 1440 * minute;
+  await recordUsage(config, [n('a')], 'read', 'cli', {now: start - 20 * day});
+  await recordUsage(config, [n('a'), n('b')], 'excerpt', 'cli', {now: start - 3 * day});
+  await recordUsage(config, [n('a')], 'read', 'claude', {now: start});
+  await recordWrite(config, 'Agents/b.md', 'omp', {now: start});
+  await recordWrite(config, 'Agents/c.md', 'omp', {now: start - 2 * day});
+  const heat = async window => new Map((await getHeat(config, window, {now: start + minute})).counts);
+  assert.deepEqual(await heat('24h'), new Map([['Agents/a.md', 1], ['Agents/b.md', 1]]));
+  assert.deepEqual(await heat('7d'), new Map([['Agents/a.md', 2], ['Agents/b.md', 2], ['Agents/c.md', 1]]));
+  assert.deepEqual(await heat('30d'), new Map([['Agents/a.md', 3], ['Agents/b.md', 2], ['Agents/c.md', 1]]));
+  await assert.rejects(getHeat(config, '1y'), {status: 400});
+  await fs.rm(usageFile(config));
+  await fs.writeFile(usageFile(config), 'not a database');
+  const broken = await getHeat(config, '7d');
+  assert.deepEqual([broken.healthy, broken.counts], [false, []]);
+  await assert.rejects(fs.access(`${usageFile(config)}.gap`));
+});
+
 test('activity returns notes used after since with the kind and source that set last_used', async t => {
   const config = await fixture(t);
   await recordUsage(config, [n('a')], 'read', 'claude', {now: start});
@@ -101,6 +120,9 @@ test('GET /api/activity serves receipts and rejects foreign hosts', async t => {
   assert.deepEqual(shape(body.events), [['Agents/live.md', 'read', 'copilot']]);
   const replay = await (await fetch(`${origin}/api/activity?until=${encodeURIComponent(new Date(Date.now() - 3600000).toISOString())}`)).json();
   assert.deepEqual(replay.events, []);
-  const status = await new Promise((resolve, reject) => http.get({hostname: '127.0.0.1', port: server.address().port, path: '/api/activity', headers: {Host: 'evil.example'}}, res => { res.resume(); resolve(res.statusCode); }).on('error', reject));
-  assert.equal(status, 403);
+  const status = route => new Promise((resolve, reject) => http.get({hostname: '127.0.0.1', port: server.address().port, path: route, headers: {Host: 'evil.example'}}, res => { res.resume(); resolve(res.statusCode); }).on('error', reject));
+  assert.equal(await status('/api/activity'), 403);
+  assert.equal(await status('/api/heat?window=7d'), 403);
+  assert.deepEqual((await (await fetch(`${origin}/api/heat?window=24h`)).json()).counts, [['Agents/live.md', 1]]);
+  assert.equal((await fetch(`${origin}/api/heat?window=forever`)).status, 400);
 });

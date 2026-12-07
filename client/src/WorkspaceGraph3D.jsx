@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
 import { CanvasTexture, Color, Group, Mesh, MeshBasicMaterial, SphereGeometry, Sprite, SpriteMaterial, AdditiveBlending } from 'three';
 import { subscribeVaultEvents } from './live-sync.mjs';
@@ -30,9 +30,11 @@ function haloTexture() {
 export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onSelect, onOpenNote, onOpenSplit }) {
   const mountRef = useRef(null);
   const latest = useRef({});
-  const paintRef = useRef(null);
+  const sceneRef = useRef(null);
   const flyRef = useRef(null);
-  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit };
+  const [heatWindow, setHeatWindow] = useState('7d');
+  const [usedOnly, setUsedOnly] = useState(false);
+  latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly };
 
   // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
   const data = useMemo(() => ({
@@ -44,8 +46,9 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const mount = mountRef.current;
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const texture = haloTexture();
-    const base = new Color('#8a8a88'), picked = new Color('#f3b896');
+    const base = new Color('#8a8a88'), picked = new Color('#f3b896'), white = new Color('#ffffff');
     const activity = new Map(); // path -> { at, source, kind }
+    let heat = new Map(); // path -> uses in the selected window
     const pulses = new Map(); // path -> { start, kind, color }
     const byPath = new Map();
     let frame = 0, disposed = false;
@@ -61,7 +64,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const sphere = new Mesh(new SphereGeometry(radius, 12, 12), new MeshBasicMaterial({ color: base, transparent: true }));
       const group = new Group();
       group.add(sphere, halo(), halo());
-      node.view = { radius, sphere, glow: group.children[1], pulse: group.children[2] };
+      node.view = { radius, size: radius, sphere, glow: group.children[1], pulse: group.children[2] };
       byPath.set(node.path, node);
       return group;
     };
@@ -92,11 +95,16 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const colorOf = act => AGENT_COLORS[act.source] || WRITE_COLOR;
     const paint = () => {
       const { selected: pick, spotlight: ws, term: query } = latest.current;
+      const hottest = Math.log1p(Math.max(0, ...heat.values()));
       for (const node of data.nodes) {
         const { sphere, glow } = node.view || {};
         if (!sphere) continue;
         const lit = (!ws || node.ws === ws) && (!query || node._search.includes(query));
-        sphere.material.color.copy(node.path === pick ? picked : base);
+        // Log scale, so one hot note does not flatten everything else to grey.
+        const warmth = hottest ? Math.log1p(heat.get(node.path) || 0) / hottest : 0;
+        node.view.size = node.view.radius * (1 + 0.9 * warmth);
+        sphere.scale.setScalar(1 + 0.9 * warmth);
+        sphere.material.color.copy(node.path === pick ? picked : base).lerp(white, 0.6 * warmth);
         sphere.material.opacity = lit ? 1 : 0.15;
         const act = activity.get(node.path);
         const age = act ? 1 - (Date.now() - act.at) / (7 * DAY) : 0; // recency glow fades over a week
@@ -104,11 +112,20 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         if (glow.visible) {
           glow.material.color.set(colorOf(act));
           glow.material.opacity = 0.2 + 0.6 * age;
-          glow.scale.setScalar(node.view.radius * 7);
+          glow.scale.setScalar(node.view.size * 7);
         }
       }
     };
-    paintRef.current = paint;
+    const used = node => !latest.current.usedOnly || heat.has(node.path);
+    const filter = () => fg.nodeVisibility(used).linkVisibility(link => used(link.source) && used(link.target));
+    const loadHeat = () => fetch(`/api/heat?window=${latest.current.heatWindow}`).then(r => (r.ok ? r.json() : null)).catch(() => null).then(body => {
+      // A slow answer for a window the user has already left is dropped.
+      if (disposed || !body?.healthy || body.window !== latest.current.heatWindow) return;
+      heat = new Map(body.counts);
+      paint();
+      if (latest.current.usedOnly) filter();
+    });
+    sceneRef.current = { paint, loadHeat, filter };
 
     const tick = now => {
       frame = 0;
@@ -120,7 +137,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         view.pulse.visible = true;
         view.pulse.material.color.set(p.color);
         // Reduced motion: a steady highlight instead of an expanding, fading ring.
-        view.pulse.scale.setScalar(view.radius * (reduced ? 9 : 7 * (1 + (spread - 1) * t)));
+        view.pulse.scale.setScalar(view.size * (reduced ? 9 : 7 * (1 + (spread - 1) * t)));
         view.pulse.material.opacity = reduced ? strength : strength * (1 - t);
       }
       if (pulses.size && !disposed) frame = requestAnimationFrame(tick);
@@ -153,7 +170,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const refresh = () => (chain = chain.then(fetchActivity).then(body => absorb(body, true)));
     const loggedWrite = (path, after) => events.some(event => event.kind === 'write' && event.path === path && event.at >= after);
     const unsubscribe = subscribeVaultEvents({
-      onUsage: refresh,
+      onUsage: () => { refresh(); loadHeat(); },
       onCatalog: payload => {
         const paths = (payload?.changedPaths || []).filter(path => !savedHere(path));
         if (!paths.length) return;
@@ -166,6 +183,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     });
 
     fg.graphData(data);
+    filter();
+    loadHeat();
     paint();
     let fitted = false;
     fg.onEngineStop(() => { if (!fitted) { fitted = true; fg.zoomToFit(reduced ? 0 : 400, 40); } });
@@ -187,7 +206,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       cancelAnimationFrame(frame);
       observer.disconnect();
       unsubscribe();
-      paintRef.current = flyRef.current = null;
+      sceneRef.current = flyRef.current = null;
       const renderer = fg.renderer();
       fg._destructor();
       renderer.forceContextLoss();
@@ -196,7 +215,9 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     };
   }, [data]);
 
-  useEffect(() => { paintRef.current?.(); }, [selected, spotlight, term]);
+  useEffect(() => { sceneRef.current?.paint(); }, [selected, spotlight, term]);
+  useEffect(() => { sceneRef.current?.loadHeat(); }, [heatWindow]);
+  useEffect(() => { sceneRef.current?.filter(); }, [usedOnly]);
   useEffect(() => { if (selected) flyRef.current?.(selected); }, [selected]);
 
   const onKeyDown = event => {
@@ -206,6 +227,19 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   return (
     <div className="graph-3d" tabIndex={0} role="group" aria-label="3D knowledge graph. Drag to orbit, scroll to zoom. Use the note list below for keyboard selection, Enter opens the selected note." onKeyDown={onKeyDown}>
       <div className="graph-3d-mount" ref={mountRef} />
+      <div className="graph-3d-bar">
+        <label className="graph-filter">
+          Usage in
+          <select value={heatWindow} onChange={event => setHeatWindow(event.target.value)}>
+            <option value="24h">24 hours</option>
+            <option value="7d">7 days</option>
+            <option value="30d">30 days</option>
+          </select>
+        </label>
+        <label className="graph-filter">
+          <input type="checkbox" checked={usedOnly} onChange={event => setUsedOnly(event.target.checked)} /> Used only
+        </label>
+      </div>
       <ul className="graph-3d-legend" aria-label="Agent colours">
         {[...Object.entries(AGENT_COLORS), ['write', WRITE_COLOR]].map(([name, color]) => (
           <li key={name}><span className="graph-legend-dot" style={{ backgroundColor: color }} />{name === 'write' ? 'external write' : name}</li>

@@ -238,7 +238,10 @@ test('reading activity from a real usage database emits no usage event; a logged
   res.on('data', chunk => { buffer += chunk; });
   const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
   await settle(300);
-  for (let i = 0; i < 3; i++) assert.equal((await (await fetch(`${origin}/api/activity?since=`)).json()).events.length, 1);
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await (await fetch(`${origin}/api/activity?since=`)).json()).events.length, 1);
+    assert.equal((await (await fetch(`${origin}/api/heat?window=7d`)).json()).counts.length, 1);
+  }
   await settle(900);
   assert.doesNotMatch(buffer, /event: usage/);
   await recordWrite(config, 'Agents/a.md', 'omp');
