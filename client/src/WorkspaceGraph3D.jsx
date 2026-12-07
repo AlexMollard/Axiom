@@ -17,6 +17,8 @@ const PULSES = { read: [1600, 1.8, 0.9], context: [1600, 1.8, 0.9], write: [1600
 const TRAIL = 12, ORB_IDLE = 15000, ORB_FADE = 3000, ORB_QUEUE = 24;
 // How many hubs get labels, label height as a share of the view, and the workspace pull strength.
 const HUB_LABELS = 8, LABEL_HEIGHT = 0.045, CLUSTER_PULL = 0.08;
+// The render loop pauses this long after the last change to the picture (longer than any camera tween).
+const SETTLE = 1000;
 const escapeHtml =text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
 
@@ -98,9 +100,13 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       sprite.raycast = () => {}; // halos must not steal hover/click from the node
       return sprite;
     };
+    // One unit sphere, scaled per node. three-forcegraph disposes it when it drops a node; that only frees GPU
+    // buffers, which three re-uploads on the next draw.
+    const unitSphere = new SphereGeometry(1, 16, 12);
     const nodeObject = node => {
       const radius = 2 + Math.sqrt(node.degree || 0);
-      const sphere = new Mesh(new SphereGeometry(radius, 12, 12), new MeshBasicMaterial({ color: base, transparent: true }));
+      const sphere = new Mesh(unitSphere, new MeshBasicMaterial({ color: base, transparent: true }));
+      sphere.scale.setScalar(radius);
       const group = new Group();
       group.add(sphere, halo(), halo());
       // Children of the node object, so three-forcegraph disposes them (material and canvas texture) with it.
@@ -121,9 +127,9 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         return `${escapeHtml(node.title)}${act ? ` · ${act.source} ${act.kind} ${ago(at - act.at)}` : ''}`;
       })
       .linkColor(() => '#dd8f68')
-      .linkOpacity(0.3)
-      .linkWidth(0.4)
+      .linkOpacity(0.3) // no linkWidth: 1px lines instead of a cylinder mesh per link
       .onBackgroundClick(() => latest.current.onSelect(null));
+    fg.renderer().setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 
     // A gentle pull toward each workspace's centre, so workspaces read as regions without overriding links.
     fg.d3Force('cluster', alpha => {
@@ -165,7 +171,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         // Log scale, so one hot note does not flatten everything else to grey.
         const warmth = hottest ? Math.log1p(heat.get(node.path) || 0) / hottest : 0;
         node.view.size = node.view.radius * (1 + 0.9 * warmth);
-        sphere.scale.setScalar(1 + 0.9 * warmth);
+        sphere.scale.setScalar(node.view.size);
         // Brighten rather than whiten, so hot notes keep their workspace hue.
         sphere.material.color.copy(node.path === pick ? picked : tintOf(node.ws)).multiplyScalar(1 + 0.8 * warmth);
         sphere.material.opacity = lit ? 1 : 0.15;
@@ -179,9 +185,10 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
           glow.scale.setScalar(node.view.size * 7);
         }
       }
+      wake();
     };
     const used = node => !latest.current.usedOnly || heat.has(node.path);
-    const filter = () => fg.nodeVisibility(used).linkVisibility(link => used(link.source) && used(link.target));
+    const filter = () => { fg.nodeVisibility(used).linkVisibility(link => used(link.source) && used(link.target)); wake(); };
     const loadHeat = () => fetch(`/api/heat?window=${latest.current.heatWindow}`).then(r => (r.ok ? r.json() : null)).catch(() => null).then(body => {
       // A slow answer for a window the user has already left is dropped.
       if (disposed || !body?.healthy || body.window !== latest.current.heatWindow) return;
@@ -265,6 +272,9 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     };
     const tick = now => {
       frame = 0;
+      // Resumed here, not in wake(): resuming renders at once, and the controls' change event from that
+      // render calls wake() again, which would recurse.
+      if (paused) { paused = false; fg.resumeAnimation(); }
       if (playing) stepReplay(now);
       for (const [path, p] of pulses) {
         const view = byPath.get(path)?.view;
@@ -279,10 +289,19 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       }
       let busy = playing || pulses.size > 0;
       for (const orb of orbs.values()) busy = stepOrb(orb, now) || busy;
-      // An arrival's pulse may already have woken the next frame; never run two loops. Stops once orbs fade.
-      if (busy && !frame && !disposed) frame = requestAnimationFrame(tick);
+      // An arrival's pulse may already have woken the next frame; never run two loops.
+      if (disposed || frame) return;
+      if (busy || now - lastWake < SETTLE || now - engineAt < SETTLE) frame = requestAnimationFrame(tick);
+      else { paused = true; fg.pauseAnimation(); } // nothing moves: stop the library's every-frame render until the next wake()
     };
-    const wake = () => { if (!frame && !disposed) frame = requestAnimationFrame(tick); };
+    // Anything that changes the picture calls wake(): the next frame restarts the library's render loop and keeps
+    // it running until SETTLE ms after the last change, the layout settles and no pulse, orb or replay is moving.
+    let lastWake = 0, engineAt = 0, paused = false;
+    const wake = () => {
+      if (disposed) return;
+      lastWake = performance.now();
+      if (!frame) frame = requestAnimationFrame(tick);
+    };
     const pulse = (path, kind, color) => {
       if (disposed || !byPath.has(path)) return;
       pulses.set(path, { start: performance.now(), kind, color });
@@ -374,6 +393,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     fg.onEngineStop(() => {
       cullLabels(); // also runs after a visibility change, which brings back labelled nodes
       if (!fitted) { fitted = true; fg.zoomToFit(reduced ? 0 : 400, 40); }
+      wake(); // render the settled frame (and the zoom tween)
     });
     let flyingUntil = 0, followed = null;
     flyRef.current = path => {
@@ -382,6 +402,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const dist = 90, ratio = 1 + dist / Math.hypot(node.x, node.y, node.z || 1);
       flyingUntil = performance.now() + (reduced ? 0 : 700);
       fg.cameraPosition({ x: node.x * ratio, y: node.y * ratio, z: (node.z || 0) * ratio }, node, reduced ? 0 : 700);
+      wake();
     };
     // Labels keep a fixed screen size, so hide any that would overlap a bigger hub's label. Runs on
     // layout ticks and camera moves only.
@@ -398,10 +419,17 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         if (label.visible) placed.push(box);
       }
     };
-    fg.controls().addEventListener('change', cullLabels);
+    const onCamera = () => { cullLabels(); wake(); };
+    fg.controls().addEventListener('change', onCamera);
+    // The controls only apply input inside the render loop, so the first press or wheel must restart it;
+    // pointer moves also drive hover tooltips, and a click needs one frame to find the node under it.
+    fg.controls().addEventListener('start', wake);
+    const pointerEvents = ['pointermove', 'pointerdown', 'wheel'];
+    for (const type of pointerEvents) mount.addEventListener(type, wake, { passive: true });
     // Follow: while the layout moves the selected note, move the camera with it. Engine ticks stop
     // when the layout settles, so this adds no loop of its own.
     fg.onEngineTick(() => {
+      engineAt = performance.now();
       cullLabels();
       const node = latest.current.follow ? byPath.get(latest.current.selected) : null;
       if (!node || node.x === undefined || performance.now() < flyingUntil) { followed = null; return; }
@@ -414,7 +442,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
 
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry.contentRect;
-      if (width && height) fg.width(width).height(height);
+      if (width && height) { fg.width(width).height(height); wake(); }
     });
     observer.observe(mount);
 
@@ -425,11 +453,14 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       unsubscribe();
       sceneRef.current = flyRef.current = null;
       disposeOrbs(); // added to the scene directly, so _destructor does not free them
-      fg.controls().removeEventListener('change', cullLabels);
+      fg.controls().removeEventListener('change', onCamera);
+      fg.controls().removeEventListener('start', wake);
+      for (const type of pointerEvents) mount.removeEventListener(type, wake);
       const renderer = fg.renderer();
       fg._destructor();
       renderer.forceContextLoss();
       texture.dispose();
+      unitSphere.dispose();
       mount.replaceChildren();
     };
   }, [data]);
