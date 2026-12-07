@@ -187,6 +187,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       if (disposed || !body?.healthy || body.window !== latest.current.heatWindow) return;
       heat = new Map(body.counts);
       paint();
+      cullLabels(); // heat resizes nodes, which moves their labels
       if (latest.current.usedOnly) filter();
     });
 
@@ -370,7 +371,10 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     loadHeat();
     paint();
     let fitted = false;
-    fg.onEngineStop(() => { if (!fitted) { fitted = true; fg.zoomToFit(reduced ? 0 : 400, 40); } });
+    fg.onEngineStop(() => {
+      cullLabels(); // also runs after a visibility change, which brings back labelled nodes
+      if (!fitted) { fitted = true; fg.zoomToFit(reduced ? 0 : 400, 40); }
+    });
     let flyingUntil = 0, followed = null;
     flyRef.current = path => {
       const node = byPath.get(path);
