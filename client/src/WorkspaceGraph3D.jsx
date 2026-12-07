@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
-import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Euler, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshStandardMaterial, MOUSE, Raycaster, RepeatWrapping, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3 } from 'three';
+import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Euler, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, MeshLambertMaterial, MOUSE, Raycaster, RepeatWrapping, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3 } from 'three';
 import { CircleHelp, Pause, Play } from 'lucide-react';
 import { cameraKey, clampPitch, flyVector, nextFlySpeed, speedLabel } from './camera-controls.mjs';
 import { subscribeVaultEvents } from './live-sync.mjs';
@@ -40,14 +40,14 @@ const WINDOW_DAYS = { '24h': 1, '7d': 7, '30d': 30 };
 const escapeHtml =text => String(text).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const ago = ms => ms < 90000 ? 'just now' : ms < 5400000 ? `${Math.round(ms / 60000)}m ago` : ms < 2 * DAY ? `${Math.round(ms / 3600000)}h ago` : `${Math.round(ms / DAY)}d ago`;
 
-// Note spheres as lit glass: the emissive core is brightest where the sphere faces the camera, and a
-// Fresnel rim in the workspace colour lights the edge. One shared function, so every note material
-// compiles to the same program; each material carries its own rim uniforms.
-function glassShader(shader) {
+// Note spheres as frosted lanterns: a dark, slightly see-through shell with a soft Fresnel rim in the workspace
+// colour, around a bright core that faces the camera; the lower coreSharp, the bigger the core. One shared
+// function, so every note material compiles to the same program; each material carries its own uniforms.
+function frostedShader(shader) {
   Object.assign(shader.uniforms, this.userData);
-  shader.fragmentShader = `uniform vec3 rimColor;\nuniform float rimStrength;\n${shader.fragmentShader}`
-    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= 0.3 + 0.7 * pow( saturate( dot( normal, normalize( vViewPosition ) ) ), 1.5 );')
-    .replace('#include <opaque_fragment>', 'outgoingLight += rimColor * rimStrength * pow( 1.0 - saturate( dot( normal, geometryViewDir ) ), 2.0 );\n\t#include <opaque_fragment>');
+  shader.fragmentShader = `uniform vec3 rimColor;\nuniform float rimStrength;\nuniform float coreSharp;\n${shader.fragmentShader}`
+    .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= pow( saturate( dot( normal, normalize( vViewPosition ) ) ), coreSharp );')
+    .replace('#include <opaque_fragment>', 'outgoingLight += rimColor * rimStrength * pow( 1.0 - saturate( dot( normal, geometryViewDir ) ), 1.5 );\n\t#include <opaque_fragment>');
 }
 
 // White sprite textures, tinted per use.
@@ -149,19 +149,20 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     // Workspace tints, a little softer than the agent colours so rings, bursts and orbs still stand out.
     const tints = new Map();
     const tintOf = ws => tints.get(ws) ?? tints.set(ws, new Color(workspaceColor(ws)).lerp(base, 0.18)).get(ws);
-    // Shared note materials per workspace and look: 0..4 = how hot the note is (brighter inside), plus
-    // the selected note (strongest rim) and dimmed notes (faded, no glow).
-    const glass = new Map();
-    const glassOf = (ws, look) => {
+    // Shared note materials per workspace and look: 0..4 = how hot the note is (a bigger, brighter core), plus
+    // the selected note (strongest rim, in white) and dimmed notes (faded, no core or rim).
+    const shells = new Map();
+    const shellOf = (ws, look) => {
       const key = `${ws}|${look}`;
-      if (glass.has(key)) return glass.get(key);
-      const tint = tintOf(ws), dim = look === 'dim', pick = look === 'pick';
-      // A darker body than the tint, so the inner glow and the rim carry the colour.
-      const material = new MeshStandardMaterial({ color: tint.clone().multiplyScalar(0.5), roughness: 0.35, metalness: 0, transparent: dim, opacity: dim ? 0.15 : 1, depthWrite: !dim,
-        emissive: tint.clone().multiplyScalar(dim ? 0 : pick ? 0.6 : 0.15 + 0.1 * look) });
-      material.userData = { rimColor: { value: tint.clone().lerp(white, 0.25) }, rimStrength: { value: dim ? 0 : pick ? 2.2 : 1.1 } };
-      material.onBeforeCompile = glassShader;
-      glass.set(key, material);
+      if (shells.has(key)) return shells.get(key);
+      const tint = tintOf(ws), dim = look === 'dim', pick = look === 'pick', heat = pick ? 4 : dim ? 0 : look;
+      // The shell is a dark share of the tint, so the core and the rim carry the colour; a dimmed note has no core
+      // or rim, so its faint body is lighter, or it would vanish.
+      const material = new MeshLambertMaterial({ color: tint.clone().multiplyScalar(dim ? 0.5 : 0.12), emissive: tint.clone().multiplyScalar(dim ? 0 : 1 + 0.2 * heat),
+        transparent: true, opacity: dim ? 0.15 : 0.85, depthWrite: !dim });
+      material.userData = { rimColor: { value: pick ? white.clone() : tint.clone().lerp(white, 0.45) }, rimStrength: { value: dim ? 0 : pick ? 1.6 : 0.4 }, coreSharp: { value: 10 - 1.5 * heat } };
+      material.onBeforeCompile = frostedShader;
+      shells.set(key, material);
       return material;
     };
     const hubList = [...data.nodes].sort((a, b) => b.degree - a.degree).slice(0, HUB_LABELS).filter(node => node.degree >= 3);
@@ -170,6 +171,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const ringSprite = () => {
       const sprite = new Sprite(new SpriteMaterial({ map: ring, depthWrite: false, transparent: true }));
       sprite.visible = false;
+      sprite.renderOrder = -1; // sorts with the shells by node, so a ring behind a shell shows through it
       sprite.raycast = () => {}; // rings must not steal hover/click from the node
       return sprite;
     };
@@ -178,8 +180,11 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const unitSphere = new SphereGeometry(1, 16, 12);
     const nodeObject = node => {
       const radius = 2 + Math.sqrt(Math.min(node.degree || 0, 40)); // capped, so one huge hub does not swamp the view
-      const sphere = new Mesh(unitSphere, glassOf(node.ws, 0));
+      const sphere = new Mesh(unitSphere, shellOf(node.ws, 0));
       sphere.scale.setScalar(radius);
+      // The see-through shells (and their rings) draw first, back to front, so links, beams and paths are depth-tested
+      // against them instead of sorting by their own (often central) positions and popping as the camera moves.
+      sphere.renderOrder = -1;
       const group = new Group();
       group.add(sphere, ringSprite(), ringSprite(), ringSprite());
       // Children of the node object, so three-forcegraph disposes them (material and canvas texture) with it.
@@ -225,8 +230,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     controls.enableDamping = !reduced;
     controls.dampingFactor = 0.2;
     fg.renderer().setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    // A key light from just above and left of the camera (the soft highlight) and a dim fill from the
-    // opposite side, so spheres always read as round.
+    // A key light from just above and left of the camera and a dim fill from the opposite side, so the
+    // shells always read as round.
     const headlight = new DirectionalLight(0xffffff, 0.9 * Math.PI), fill = new DirectionalLight(0xffffff, 0.25 * Math.PI);
     headlight.position.set(-0.4, 0.5, 0);
     fill.position.set(0.5, -0.4, 0);
@@ -534,7 +539,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         const warmth = hottest ? Math.log1p(heat.get(node.path) || 0) / hottest : 0;
         const size = node.view.size = node.view.radius * nodeScale * (1 + 0.9 * warmth);
         sphere.scale.setScalar(size);
-        sphere.material = glassOf(node.ws, !lit ? 'dim' : node.path === pick ? 'pick' : Math.round(4 * warmth));
+        sphere.material = shellOf(node.ws, !lit ? 'dim' : node.path === pick ? 'pick' : Math.round(4 * warmth));
         mark.visible = node.path === pick; // a white ring outside the agent ring
         mark.scale.setScalar(size * RING * 1.3);
         if (label) { label.position.y = size + 3 * nodeScale; label.material.opacity = lit ? 1 : 0.2; }
@@ -945,7 +950,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       flowMap.dispose();
       streakMap.dispose();
       unitSphere.dispose();
-      for (const material of glass.values()) material.dispose();
+      for (const material of shells.values()) material.dispose();
       mount.replaceChildren();
     };
   }, [data]);
