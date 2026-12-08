@@ -23,7 +23,7 @@
 .workspace-graph .graph-mode button:first-child { border-radius: 8px 0 0 8px; }
 .workspace-graph .graph-mode button:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
 .workspace-graph .graph-mode button[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-surface); color: var(--accent-bright); position: relative; }
-.workspace-graph .graph-3d { position: relative; min-width: 0; height: clamp(460px, 65vh, 800px); background-image: radial-gradient(var(--border) 0.7px, transparent 0.7px); background-size: 24px 24px; }
+.workspace-graph .graph-3d { position: relative; container-type: size; min-width: 0; height: clamp(460px, 65vh, 800px); background-image: radial-gradient(var(--border) 0.7px, transparent 0.7px); background-size: 24px 24px; }
 .workspace-graph .graph-controls > button[aria-pressed="true"] { border-color: var(--accent-border); background: var(--accent-surface); color: var(--accent-bright); }
 /* Expanded: the graph takes over the main panel; the page heading and workspace tabs give way (the top bar and sidebar stay). */
 .page-content:has(> [aria-busy] > .workspace-graph.is-expanded) :is(.workspace-heading, .workspace-modes) { display: none; }
@@ -38,10 +38,11 @@
 .workspace-graph.is-popout .graph-3d { height: 100%; }
 .workspace-graph.is-popout :is(.graph-3d-bar, .graph-3d-timeline) { opacity: 0; transition: opacity 0.2s; }
 .workspace-graph.is-popout :is(.graph-3d-bar, .graph-3d-timeline):is(:hover, :focus-within) { opacity: 1; }
-.workspace-graph.is-popout .graph-3d-key { pointer-events: auto; }
-.workspace-graph.is-popout .graph-3d-key summary { cursor: pointer; color: var(--fg); font-weight: 600; }
-.workspace-graph.is-popout .graph-3d-key[open] summary { margin-bottom: 4px; }
-.workspace-graph.is-popout .graph-3d-key summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The key folds in the pop-out and in narrow panes, where it is a <details>. */
+.workspace-graph details.graph-3d-key { pointer-events: auto; }
+.workspace-graph details.graph-3d-key summary { cursor: pointer; color: var(--fg); font-weight: 600; }
+.workspace-graph details.graph-3d-key[open] summary { margin-bottom: 4px; }
+.workspace-graph details.graph-3d-key summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .workspace-graph .graph-3d:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .workspace-graph .graph-3d-mount { position: absolute; inset: 0; overflow: hidden; }
 /* 3d-force-graph injects these as a <style> element, which the app's CSP blocks; so they live here. */
@@ -85,7 +86,7 @@
 .workspace-graph .graph-3d-log header button { padding: 0 6px; border: 0; background: transparent; color: var(--muted); font-size: 14px; line-height: 1; }
 .workspace-graph .graph-3d-log ol { display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; overflow: hidden; mask-image: linear-gradient(transparent, #000 1lh); margin: 0; padding: 0; list-style: none; }
 /* A long title wraps to a second line, then clamps; the dot and the time stay level with the first line. */
-.workspace-graph .graph-3d-log ol > li { flex-shrink: 0; display: grid;grid-template-columns: 8px minmax(0, 1fr) auto; align-items: start; gap: 2px 7px; padding: 1px 0; }
+.workspace-graph .graph-3d-log ol > li { flex-shrink: 0; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: start; gap: 2px 7px; padding: 1px 0; }
 .workspace-graph .graph-3d-log-dot { width: 8px; height: 8px; margin-top: calc((1lh - 8px) / 2); border-radius: 50%; }
 .workspace-graph .graph-3d-log-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
 .workspace-graph .graph-3d-log-text b { color: var(--fg); font-weight: 600; }
@@ -104,6 +105,11 @@
 .workspace-graph .graph-3d-log.is-cinematic header { font-size: 11px; }
 .workspace-graph .graph-3d-log.is-cinematic .graph-3d-log-dot { width: 10px; height: 10px; margin-top: calc((1lh - 10px) / 2); }
 .workspace-graph .graph-3d-log.is-cinematic ol > li { grid-template-columns: 10px minmax(0, 1fr) auto; }
+/* A narrow pane keeps the graph the main thing: the log takes at most a third of its height and its newest five rows. */
+@container (max-width: 600px) {
+  .workspace-graph .graph-3d-log { max-height: min(35cqh, calc(100% - 248px)); }
+  .workspace-graph .graph-3d-log ol > li:nth-last-child(n + 6) { display: none; }
+}
 .workspace-graph .graph-3d-bar select, .workspace-graph .graph-3d-timeline select { padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--fg); font: inherit; }
 .workspace-graph .graph-3d-bar select:focus-visible, .workspace-graph .graph-3d-bar input:focus-visible, .workspace-graph .graph-3d-timeline :is(select, input, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .workspace-graph .graph-inspector { min-width: 0; max-height: clamp(460px, 65vh, 800px); overflow: auto; padding: 20px; border-left: 1px solid var(--border); color: var(--fg-secondary); font-size: 12px; overflow-wrap: anywhere; }

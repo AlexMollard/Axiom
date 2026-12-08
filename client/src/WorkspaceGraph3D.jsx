@@ -150,7 +150,7 @@ function ActivityLog({ rows, replay, notes, open, onOpen, cinematic, onPick }) {
     const id = setTimeout(() => { saidAt.current = Date.now(); setSaid(describe(row, notes)); }, Math.max(0, saidAt.current + 10000 - Date.now()));
     return () => clearTimeout(id);
   }, [rows, open, notes]);
-  if (!open) return <button type="button" className="graph-3d-log-open" onClick={() => onOpen(true)}>Activity</button>;
+  if (!open) return <button type="button" className="graph-3d-log-open" onClick={() => onOpen(true)}>{replay ? 'Replay' : 'Live activity'} · {rows.length}</button>;
   const now = Date.now();
   const title = path => notes.get(path)?.title ?? path.split('/').at(-1).replace(/\.md$/, '');
   // A span, not a <button>: a button is always an inline-block, so a long title would drop below the verb and escape the 2-line clamp.
@@ -203,12 +203,15 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const [titles, setTitles] = useState(() => readSwitch('axiom-graph3d-titles', true));
   // A popped-out graph keeps its own Cinematic and log switches (on by default), so neither window flips the other's.
   const cineKey = popout ? 'axiom-graph3d-cinematic-popout' : 'axiom-graph3d-cinematic';
-  const logKey = popout ? 'axiom-graph3d-log-popout' : 'axiom-graph3d-log';
+  const logKey = popout ? 'axiom-graph3d-activity-popout' : 'axiom-graph3d-activity';
   const [cinematic, setCinematic] = useState(() => readSwitch(cineKey, popout));
   const [cineResume, setCineResume] = useState(0); // epoch ms a paused Cinematic camera resumes at
   const [, setClock] = useState(0);
   const [log, setLog] = useState({ live: [], replay: [] });
-  const [logOpen, setLogOpen] = useState(() => readSwitch(logKey, true));
+  // null until the user opens or closes the log, so a narrow pane starts it folded. The old key was saved on every visit: only its '0' was a choice.
+  const [logChoice, setLogChoice] = useState(() => readSwitch(logKey, readSwitch(popout ? 'axiom-graph3d-log-popout' : 'axiom-graph3d-log', true) ? null : false));
+  const [narrow, setNarrow] = useState(false); // under 480px the log and key start folded, to leave the graph visible
+  const logOpen = logChoice ?? !narrow;
   latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, titles, cinematic, onReplay: setReplay, onCinePause: setCineResume,
     onLog: (mode, rows) => setLog(value => ({ ...value, [mode]: rows })) };
 
@@ -1171,7 +1174,11 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   }, [heatWindow]);
   useEffect(() => { sceneRef.current?.filter(); }, [usedOnly]);
   useEffect(() => { saveSwitch('axiom-graph3d-titles', titles); sceneRef.current?.relabel(); }, [titles]);
-  useEffect(() => saveSwitch(logKey, logOpen), [logOpen, logKey]);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 480));
+    observer.observe(mountRef.current);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => { saveSwitch(cineKey, cinematic); setCineResume(0); sceneRef.current?.cinematic(); }, [cinematic, cineKey]);
   // The paused chip's countdown: one update a second, only while paused.
   useEffect(() => {
@@ -1256,7 +1263,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
             </div>
           )}
         </div>
-        {popout ? <details className="graph-3d-key" open><summary>Key</summary>{key}</details> : <div className="graph-3d-key">{key}</div>}
+        {popout || narrow ? <details className="graph-3d-key" open={!narrow}><summary>Key</summary>{key}</details> : <div className="graph-3d-key">{key}</div>}
       </div>
       <div className="graph-3d-timeline" role="group" aria-label="Activity replay">
         <button type="button" aria-label={replay.playing ? 'Pause replay' : 'Play replay'} onClick={() => (replay.playing ? sceneRef.current?.pause() : sceneRef.current?.play(speed))}>
@@ -1270,7 +1277,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         <span className="graph-3d-time">{when}</span>
         <button type="button" aria-pressed={replay.cursor === null} onClick={() => sceneRef.current?.goLive()}>Live</button>
       </div>
-      <ActivityLog rows={replay.cursor === null ? log.live : log.replay} replay={replay.cursor !== null} notes={notes} open={logOpen} onOpen={setLogOpen}
+      <ActivityLog rows={replay.cursor === null ? log.live : log.replay} replay={replay.cursor !== null} notes={notes} open={logOpen} onOpen={open => { setLogChoice(open); saveSwitch(logKey, open); }}
         cinematic={cinematic} onPick={path => { onSelect(path); flyRef.current?.(path); }} />
     </div>
   );
