@@ -44,4 +44,8 @@ test('F and A frame only when not flying, and move keys only while flying', () =
   assert.equal(cameraKey({ code: 'KeyF', target: div, repeat: true }, false), null);
   assert.equal(cameraKey({ code: 'KeyA', target: div, ctrlKey: true }, false), null); // Ctrl+A stays select-all
   assert.equal(cameraKey({ code: 'KeyF', target: div, altKey: true }, false), null);
+  assert.equal(cameraKey({ key: '[', code: 'BracketLeft', target: div }, false), 'burst-prev');
+  assert.equal(cameraKey({ key: ']', code: 'BracketRight', target: div }, false), 'burst-next');
+  assert.equal(cameraKey({ key: ']', target: div }, true), null); // not while flying
+  assert.equal(cameraKey({ key: ']', target: { tagName: 'INPUT' } }, false), null);
 });

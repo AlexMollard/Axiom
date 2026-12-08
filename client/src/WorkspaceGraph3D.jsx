@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ForceGraph3D from '3d-force-graph';
 import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Euler, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial, MeshLambertMaterial, MOUSE, Raycaster, RepeatWrapping, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector2, Vector3 } from 'three';
-import { CircleHelp, Clapperboard, Pause, PictureInPicture2, Play } from 'lucide-react';
+import { CircleHelp, Clapperboard, Pause, PictureInPicture2, Play, SkipBack, SkipForward } from 'lucide-react';
 import { cameraKey, clampPitch, flyVector, nextFlySpeed, speedLabel } from './camera-controls.mjs';
 import { createShots } from './cinematic-shots.mjs';
 import { paceBatch } from './live-pacing.mjs';
+import { bucketEvents, burstFrom, describeBucket, findBursts, timeTicks } from './replay-scrubber.mjs';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
 import { workspaceColor } from './workspace-colors.mjs';
@@ -212,8 +213,13 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
   const [logChoice, setLogChoice] = useState(() => readSwitch(logKey, readSwitch(popout ? 'axiom-graph3d-log-popout' : 'axiom-graph3d-log', true) ? null : false));
   const [narrow, setNarrow] = useState(false); // under 480px the log and key start folded, to leave the graph visible
   const logOpen = logChoice ?? !narrow;
+  const [eventsVersion, setEventsVersion] = useState(0); // bumped when the scene's events change; the scrubber redraws from them
+  const [scrubBox, setScrubBox] = useState({ width: 0, left: 0, outer: 0 }); // the scrubber's width and place in the timeline
+  const [hoverX, setHoverX] = useState(null);
+  const [dragging, setDragging] = useState(false);
+  const scrubRef = useRef(null), histRef = useRef(null);
   latest.current = { selected, spotlight, term, onSelect, onOpenNote, onOpenSplit, heatWindow, usedOnly, follow, titles, cinematic, onReplay: setReplay, onCinePause: setCineResume,
-    onLog: (mode, rows) => setLog(value => ({ ...value, [mode]: rows })) };
+    onLog: (mode, rows) => setLog(value => ({ ...value, [mode]: rows })), onEvents: () => setEventsVersion(value => value + 1), jumpBurst: direction => jumpBurst(direction) };
 
   // 3d-force-graph mutates what it is given; the 2D view owns graph.nodes.
   const data = useMemo(() => ({
@@ -610,7 +616,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
 
     const colorOf = act => AGENT_COLORS[act.source] || WRITE_COLOR;
     // Replay: `cursor` is the replayed time (null when live), and the rings show the log as of it.
-    let cursor = null, playing = false, speed = 1, lastStep = 0, lastReport = 0, replayGlow = new Map();
+    let cursor = null, playing = false, speed = 1, lastStep = 0, lastReport = 0, replayGlow = new Map(), stopAt = null; // stopAt: where a burst jump pauses
     const shown = () => (cursor === null ? [activity, Date.now()] : [replayGlow, cursor]);
     const paint = () => {
       const { selected: pick, spotlight: ws, term: query } = latest.current;
@@ -710,9 +716,14 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const next = events.find(event => event.at > from);
       // Skip quiet stretches instead of replaying empty hours: jump to just before the next event.
       if (next && next.at > cursor + 2000 * speed) cursor = next.at - 300 * speed;
-      let fed = false;
-      for (const event of events) if (event.at > from && event.at <= cursor) { replayGlow.set(event.path, event); visit(event); fed = true; }
-      if (fed) paint();
+      if (stopAt !== null) cursor = Math.min(cursor, stopAt);
+      const fed = events.filter(event => event.at > from && event.at <= cursor);
+      for (const event of fed) replayGlow.set(event.path, event);
+      // A jumped-to burst plays like live, one beam and hop after another; ordinary replay keeps its own pace.
+      if (stopAt !== null) paceBatch(fed).forEach((delay, i) => setTimeout(() => { if (cursor !== null) visit(fed[i]); }, delay));
+      else fed.forEach(visit);
+      if (fed.length) paint();
+      if (cursor === stopAt) return pause();
       if (!next || cursor >= Date.now()) return goLive(); // caught up with now
       if (now - lastReport > 200) { lastReport = now; report(); }
     };
@@ -798,6 +809,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const halt = () => { for (const orb of orbs.values()) { orb.queue.length = 0; orb.beamed.clear(); orb.leg = null; } };
     const seek = time => {
       cursor = Math.min(time, Date.now());
+      stopAt = null;
       replayGlow = new Map();
       for (const event of events) if (event.at <= cursor) replayGlow.set(event.path, event);
       halt();
@@ -805,28 +817,32 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       paint();
       report();
     };
-    const play = rate => {
+    const play = (rate, until = null) => {
       if (cursor === null) seek(Date.now() - (latest.current.heatWindow === '24h' ? DAY : 7 * DAY));
       speed = rate;
+      stopAt = until;
       playing = true;
       lastStep = performance.now();
       report();
       wake();
     };
-    const pause = () => { playing = false; report(); };
+    const pause = () => { playing = false; stopAt = null; report(); };
     function goLive() {
       playing = false;
-      cursor = null;
+      cursor = stopAt = null;
       halt();
       clearReplayLog();
       paint();
       report();
       for (const show of later.splice(0)) show();
     }
-    sceneRef.current = { paint, loadHeat, filter, seek, play, pause, goLive, relabel: () => { cullLabels(); wake(); },
+    // A burst jump starts a second before the burst and pauses at its end, so it plays once.
+    const jump = (burst, rate) => { seek(burst.start - 1000); play(rate, burst.end); };
+    sceneRef.current = { paint, loadHeat, filter, seek, play, pause, goLive, jump, relabel: () => { cullLabels(); wake(); },
       cinematic: () => { cine.pausedUntil = cine.last = 0; shots.reset(); cineLater(); wake(); } };
 
     const events = []; // the 7-day activity log, oldest first
+    sceneRef.current.events = events; // the scrubber's histogram and bursts read it when told it changed
     const remember = (path, act) => { if (!(activity.get(path)?.at > act.at)) activity.set(path, act); };
     const absorb = (body, live) => {
       if (disposed || !body?.healthy) return;
@@ -834,6 +850,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       for (const item of body.activity) remember(item.path, { at: Date.parse(item.at), source: item.source, kind: item.kind });
       const fresh = body.events.map(item => ({ path: item.path, at: Date.parse(item.at), source: item.source, kind: item.kind }));
       for (const event of fresh) { events.push(event); remember(event.path, event); }
+      if (fresh.length) latest.current.onEvents();
       since = [since, body.activity.at(-1)?.at, body.events.at(-1)?.at].filter(Boolean).sort().at(-1);
       countHarnesses(); // before the visits, so a harness's first event already has its node to beam from
       // A batch is played out, not dropped in one frame: a hook's burst of notes becomes a sweep of beams and a tour.
@@ -1074,6 +1091,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       const action = cameraKey(event, Boolean(flying));
       if (!action) return;
       event.preventDefault();
+      if (action === 'burst-prev' || action === 'burst-next') return latest.current.jumpBurst(action === 'burst-next' ? 1 : -1);
       cinePause();
       if (action === 'fly') {
         if (!held.size) flyAt = performance.now();
@@ -1195,9 +1213,81 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     // Esc closes the controls help first, and only that (not the expanded graph too).
     if (event.key === 'Escape' && help) { event.preventDefault(); setHelp(false); }
   };
-  const end = Date.now(), start = end - (heatWindow === '24h' ? DAY : 7 * DAY);
+  // The scrubber's window ends at the next whole minute, so its histogram is recomputed at most once a minute.
+  const span = heatWindow === '24h' ? DAY : 7 * DAY, end = Math.ceil(Date.now() / 60000) * 60000, start = end - span;
   const at = replay.cursor ?? end;
-  const when = replay.cursor === null ? 'Live' : new Date(at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const stamp = time => new Date(time).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const when = replay.cursor === null ? 'Live' : stamp(at);
+  const histogram = useMemo(() => bucketEvents(sceneRef.current?.events ?? [], start, end), [eventsVersion, start, end]);
+  const bursts = useMemo(() => findBursts(sceneRef.current?.events ?? []).filter(burst => burst.start >= start), [eventsVersion, start]);
+  const prevBurst = burstFrom(bursts, replay.cursor, -1), nextBurst = burstFrom(bursts, replay.cursor, 1);
+  const jumpBurst = direction => { const burst = direction > 0 ? nextBurst : prevBurst; if (burst) sceneRef.current?.jump(burst, speed); };
+  // Times map to x the way the range input places its thumb: a 3px playhead, so 1.5px in from each end.
+  const track = Math.max(1, scrubBox.width - 3), xOf = time => 1.5 + Math.max(0, Math.min(1, (time - start) / span)) * track;
+  const ticks = useMemo(() => timeTicks(start, end, Math.floor(track / (span > DAY ? 64 : 48))), [start, end, span, track]);
+  useEffect(() => {
+    const el = scrubRef.current;
+    const observer = new ResizeObserver(() => setScrubBox({ width: el.clientWidth, left: el.offsetLeft, outer: el.parentElement.clientWidth }));
+    observer.observe(el);
+    observer.observe(el.parentElement);
+    return () => observer.disconnect();
+  }, []);
+  // The histogram: one canvas, drawn when its buckets or width change, never per frame. Bars stack by agent; writes are neutral.
+  useEffect(() => {
+    const canvas = histRef.current, width = scrubBox.width, height = 28;
+    if (!canvas || !width) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = height * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const order = Object.keys(AGENT_COLORS), rank = source => (order.includes(source) ? order.indexOf(source) : order.length);
+    const max = Math.max(1, ...histogram.buckets.map(bucket => bucket.total));
+    for (const bucket of histogram.buckets) {
+      if (!bucket.total) continue;
+      const x0 = xOf(bucket.at), x1 = xOf(bucket.at + histogram.size);
+      // Square-root heights: one 40-excerpt search must not flatten a week of 3-note bursts; a lone event is still 2px.
+      const scale = Math.max(2, (height - 2) * Math.sqrt(bucket.total / max)) / bucket.total;
+      let y = height;
+      for (const [source, kinds] of Object.entries(bucket.sources).sort(([a], [b]) => rank(a) - rank(b))) {
+        for (const [kind, count] of Object.entries(kinds)) {
+          ctx.fillStyle = kind === 'write' ? WRITE_COLOR : AGENT_COLORS[source] ?? WRITE_COLOR;
+          ctx.fillRect(x0 + 0.5, y - count * scale, Math.max(1, x1 - x0 - 1), count * scale);
+          y -= count * scale;
+        }
+      }
+    }
+  }, [histogram, scrubBox.width]); // xOf follows the same inputs
+  // The floating label: the time under the playhead while dragging, else the hovered time and what happened then.
+  // It sits inside the timeline, beside the point, on the side with more room, so it never covers the activity log.
+  const tipAt = dragging ? xOf(at) : hoverX;
+  let tip = null;
+  if (tipAt !== null && scrubBox.width) {
+    const time = dragging ? at : start + Math.max(0, Math.min(1, (hoverX - 1.5) / track)) * span;
+    const bucket = histogram.buckets[Math.floor((time - histogram.first) / histogram.size)];
+    const x = scrubBox.left + tipAt, room = x < scrubBox.outer / 2;
+    tip = { text: dragging ? (replay.cursor === null ? 'Live' : stamp(at)) : `${stamp(time)} · ${describeBucket(bucket)}`,
+      style: room ? { left: x + 8, maxWidth: scrubBox.outer - x - 16 } : { right: scrubBox.outer - x + 8, maxWidth: x - 16 } };
+  }
+  const onScrubKey = event => {
+    // Arrows step a minute (the input's own step); Shift+arrows an hour; Home is the window's start and End is Live.
+    const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
+    if (event.key === 'End') { event.preventDefault(); sceneRef.current?.goLive(); }
+    else if (event.key === 'Home') { event.preventDefault(); sceneRef.current?.pause(); sceneRef.current?.seek(start); }
+    else if (step && event.shiftKey) {
+      event.preventDefault();
+      const time = Math.max(start, at + step * 3600000);
+      if (time >= Date.now()) sceneRef.current?.goLive();
+      else { sceneRef.current?.pause(); sceneRef.current?.seek(time); }
+    }
+  };
+  const startDrag = () => {
+    setDragging(true);
+    const stop = () => { setDragging(false); window.removeEventListener('pointerup', stop); window.removeEventListener('pointercancel', stop); };
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  };
   const key = (
     <>
       <p>Size: uses in window · Colour: workspace · Ring: last agent, fades over 7 days · Burst: happening now · Beam: harness touching a note now · Orb: an agent moving between the notes it touches, in order; the streak behind it is its trail · Path: an agent's recent route between notes</p>
@@ -1257,6 +1347,7 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
                 <dt>Hold right button</dt><dd>Fly: move the mouse to look, W A S D to move, Q and E down and up, Shift for faster, wheel to change speed</dd>
                 <dt>F</dt><dd>Frame the selected note, or everything</dd>
                 <dt>A</dt><dd>Frame everything</dd>
+                <dt>[ and ]</dt><dd>Replay the previous or next burst of activity once</dd>
                 <dt>Click, double-click, Enter</dt><dd>Select, open; Alt+click opens a split</dd>
                 <dt>Cinematic</dt><dd>While Live, the camera drifts around the graph and eases toward live activity; any camera input or selection pauses it for 15 s</dd>
               </dl>
@@ -1266,16 +1357,26 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
         {popout || narrow ? <details className="graph-3d-key" open={!narrow}><summary>Key</summary>{key}</details> : <div className="graph-3d-key">{key}</div>}
       </div>
       <div className="graph-3d-timeline" role="group" aria-label="Activity replay">
+        <button type="button" aria-label="Previous burst" title="Previous burst ([)" disabled={!prevBurst} onClick={() => jumpBurst(-1)}><SkipBack size={14} /></button>
         <button type="button" aria-label={replay.playing ? 'Pause replay' : 'Play replay'} onClick={() => (replay.playing ? sceneRef.current?.pause() : sceneRef.current?.play(speed))}>
           {replay.playing ? <Pause size={14} /> : <Play size={14} />}
         </button>
+        <button type="button" aria-label="Next burst" title="Next burst (])" disabled={!nextBurst} onClick={() => jumpBurst(1)}><SkipForward size={14} /></button>
         <select aria-label="Replay speed" value={speed} onChange={event => { setSpeed(Number(event.target.value)); if (replay.playing) sceneRef.current?.play(Number(event.target.value)); }}>
           {[1, 10, 60].map(rate => <option key={rate} value={rate}>{rate}×</option>)}
         </select>
-        <input type="range" aria-label="Replay time" aria-valuetext={when} min={start} max={end} step={60000} value={Math.max(start, at)}
-          onChange={event => { sceneRef.current?.pause(); sceneRef.current?.seek(Number(event.target.value)); }} />
+        <div className="graph-3d-scrub" ref={scrubRef} onPointerMove={event => setHoverX(event.clientX - event.currentTarget.getBoundingClientRect().left)} onPointerLeave={() => setHoverX(null)}>
+          <canvas ref={histRef} aria-hidden="true" />
+          {replay.cursor !== null && <div className="graph-3d-scrub-ahead" style={{ transform: `translateX(${xOf(at)}px)` }} />}
+          <input type="range" aria-label="Replay time" aria-valuetext={when} min={start} max={end} step={60000} value={Math.max(start, at)} onPointerDown={startDrag} onKeyDown={onScrubKey}
+            onChange={event => { sceneRef.current?.pause(); sceneRef.current?.seek(Number(event.target.value)); }} />
+          <div className="graph-3d-ticks" aria-hidden="true">
+            {ticks.ticks.filter(time => xOf(time) > 14 && xOf(time) < scrubBox.width - 14).map(time => <span key={time} style={{ left: xOf(time) }}>{new Date(time).toLocaleString([], ticks.days ? { weekday: 'short', day: 'numeric' } : { hour: 'numeric' })}</span>)}
+          </div>
+        </div>
         <span className="graph-3d-time">{when}</span>
         <button type="button" aria-pressed={replay.cursor === null} onClick={() => sceneRef.current?.goLive()}>Live</button>
+        {tip && <div className="graph-3d-scrub-tip" style={tip.style}>{tip.text}</div>}
       </div>
       <ActivityLog rows={replay.cursor === null ? log.live : log.replay} replay={replay.cursor !== null} notes={notes} open={logOpen} onOpen={open => { setLogChoice(open); saveSwitch(logKey, open); }}
         cinematic={cinematic} onPick={path => { onSelect(path); flyRef.current?.(path); }} />

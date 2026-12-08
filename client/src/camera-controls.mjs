@@ -34,10 +34,12 @@ export function isTypingTarget(target) {
 }
 
 // What a key press does to the camera: 'fly' (a held move key while flying), 'frame' (F: the selection, or
-// everything), 'frame-all' (A), or null to leave it alone. Shortcuts with Ctrl, Meta or Alt stay the browser's.
+// everything), 'frame-all' (A), 'burst-prev' or 'burst-next' ([ and ], by character: the replay jumps between
+// bursts), or null to leave it alone. Shortcuts with Ctrl, Meta or Alt stay the browser's.
 export function cameraKey(event, flying) {
   if (event.ctrlKey || event.metaKey || event.altKey || isTypingTarget(event.target)) return null;
   if (flying) return FLY_KEYS[event.code] ? 'fly' : null;
   if (event.repeat) return null;
+  if (event.key === '[' || event.key === ']') return event.key === '[' ? 'burst-prev' : 'burst-next';
   return event.code === 'KeyF' ? 'frame' : event.code === 'KeyA' ? 'frame-all' : null;
 }
