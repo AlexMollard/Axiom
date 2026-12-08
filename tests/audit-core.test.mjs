@@ -43,14 +43,14 @@ test('policy budget includes mandatory footer and records only delivered fresh m
   assert.match(result, new RegExp((await readNote(config, 'Agents/Memory/Long.md')).revision));
   const usages = await getNoteUsage(config, await catalog(config));
   assert.equal(usages.notes.find(n => n.path === 'Agents/Memory/Long.md').usage.context30d, 1);
-  const mandatory = await policies(config, process.cwd(), '');
+  const mandatory = await policies(config, process.cwd(), '', {source: 'claude'});
   const limited = await policies(config, process.cwd(), 'needleunique', {source: 'claude', maxBytes: Buffer.byteLength(mandatory)});
   assert.doesNotMatch(limited, /REFERENCE/);
   const limitedUsage = await getNoteUsage(config, await catalog(config));
   assert.equal(limitedUsage.notes.find(n => n.path === 'Agents/Memory/Long.md').usage.context30d, 1);
   await assert.rejects(policies(config, process.cwd(), '', {source: 'claude', maxBytes: 1}), /Required policies exceed/);
   const after = await getNoteUsage(config, await catalog(config));
-  assert.equal(after.notes.find(n => n.path === 'Owner/Policies.md').usage.context30d, 2);
+  assert.equal(after.notes.find(n => n.path === 'Owner/Policies.md').usage.context30d, 3);
 });
 
 test('referencesOnly prompt context omits the owner block, keeps only current-project notes and is empty without matches', async t => {

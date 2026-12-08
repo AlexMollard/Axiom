@@ -64,6 +64,30 @@ test('Claude observes only successful policy loads and rejects oversized mandato
   assert.equal((await getHarnessStatus(f.config)).harnesses[1].observation.last.outcome, 'success');
 });
 
+test('Claude gets CLI memory commands and its CLI calls are logged as claude', async t => {
+  const f = await fixture(t);
+  await fs.mkdir(path.join(f.vault, 'Agents', 'Memory'), {recursive: true});
+  await fs.writeFile(path.join(f.vault, 'Agents', 'Memory', 'Probe.md'), '# Probe\nsourceprobe evidence');
+  const start = run(f, 'integrations/claude-hook.mjs', [], JSON.stringify({hook_event_name: 'SessionStart', cwd: f.root}));
+  assert.equal(start.status, 0, start.stderr);
+  const context = JSON.parse(start.stdout).hookSpecificOutput.additionalContext;
+  assert.match(context, /Search memory before non-trivial work/);
+  assert.match(context, /memory\.mjs" search --cwd <dir> --query/);
+  assert.ok(Buffer.byteLength(context) < 6144, 'leave room under the 8192-byte budget for prompt references');
+  const cli = (env, ...args) => spawnSync(process.execPath, [path.join(f.app, 'src', 'memory.mjs'), ...args], {env, cwd: f.root, encoding: 'utf8'});
+  const {CLAUDECODE, ...plain} = f.env;
+  assert.equal(cli(plain, 'read', '--path', 'Agents/Memory/Probe.md').status, 0);
+  assert.equal(cli({...plain, CLAUDECODE: '1'}, 'search', '--cwd', f.root, '--query', 'sourceprobe').status, 0);
+  const program = `
+    import {pathToFileURL} from 'node:url';
+    const {getActivity} = await import(pathToFileURL(${JSON.stringify(f.app)} + '/src/note-usage.mjs').href);
+    process.stdout.write(JSON.stringify((await getActivity(${JSON.stringify(f.config)})).events.filter(e => e.kind !== 'context').map(e => e.kind + ':' + e.source)));
+  `;
+  const events = spawnSync(process.execPath, ['--input-type=module', '-e', program], {env: f.env, cwd: f.root, encoding: 'utf8'});
+  assert.equal(events.status, 0, events.stderr);
+  assert.deepEqual(JSON.parse(events.stdout), ['read:cli', 'excerpt:claude']);
+});
+
 test('Claude prompt references reach a session once, return after compaction, and subagents get pointers only', async t => {
   const f = await fixture(t);
   await fs.writeFile(f.config.configPath, JSON.stringify({vault: f.vault, backupDir: path.join(f.root, 'backups'), projects: [{id: 'alpha', root: f.root}]}));

@@ -369,7 +369,16 @@ export async function policies(config, cwd = process.cwd(), query = '', usage = 
     if (!referencesOnly) delivered.push(note);
     parts.push(`SOURCE ${relative} · owner · revision ${note.revision}\n${note.content}`);
   }
-  const footer = 'Search/read/write shared memory through the shared-memory tools or node "' + path.join(appDir, 'memory.mjs') + '". Full contract: "' + path.join(path.dirname(appDir), 'integrations', 'instructions.md') + '"; read it before writing memory. Writes are allowed only under Agents/. Supply the current revision (or new for a new file); write corrections to Owner notes as Agents/Proposals/. Search before creating: update or link existing knowledge rather than duplicate it. Give each note one clear subject, a descriptive title, explicit project scope, and verifiable sources/revision/date. Use kind: decision only for actual decisions, source: or a Sources section for evidence, supersedes: for explicit replacement paths, and conflicts_with: for known unresolved conflicts. Mark replaced agent findings superseded; never silently replace owner guidance. Do not persist every tool call.';
+  const cli = `node "${path.join(appDir, 'memory.mjs')}"`;
+  // Name the channel each harness actually has: Claude Code has only the CLI, omp its own tools, Copilot the MCP server.
+  const channel = {
+    claude: `Commands: ${cli} search --cwd <dir> --query "<task>"; ${cli} read --path <note>; pipe a draft to ${cli} capture --cwd <dir> --path Agents/... for related notes, then to ${cli} write --path Agents/... --expected <revision|new>.`,
+    // omp mounts non-essential extension tools as xd:// devices (tools.xdev, on by default); capture and write are among them.
+    omp: 'Tools: shared_memory_search, shared_memory_read; capture and write are devices: write xd://shared_memory_capture, then write xd://shared_memory_write, with the JSON args as content.',
+    copilot: 'Tools: the axiom MCP server\'s search, read, capture_suggestions and write.',
+    mcp: 'Tools: the axiom MCP server\'s search, read, capture_suggestions and write.',
+  }[usage?.source] ?? `Use the shared-memory tools or ${cli}.`;
+  const footer = 'Shared memory: references injected here are a few automatic matches, not a search. Search memory before non-trivial work in this project (a bug, a feature, an unfamiliar subsystem, tool or service) and before asking the owner something it may answer; read a hit in full before relying on it. Before finishing a task that taught you something a future agent would otherwise rediscover (a non-obvious root cause, a working recipe, an environment fact, an owner decision), record it: usually one note or none per task, never routine steps, progress or every tool call. ' + channel + ' Full contract: "' + path.join(path.dirname(appDir), 'integrations', 'instructions.md') + '"; read it before writing memory. Writes are allowed only under Agents/. Supply the current revision (or new for a new file); write corrections to Owner notes as Agents/Proposals/. Search before creating: update or link existing knowledge rather than duplicate it. Give each note one clear subject, a descriptive title, explicit project scope, and verifiable sources/revision/date. Use kind: decision only for actual decisions, source: or a Sources section for evidence, supersedes: for explicit replacement paths, and conflicts_with: for known unresolved conflicts. Mark replaced agent findings superseded; never silently replace owner guidance.';
   const maxBytes = usage?.maxBytes ?? (usage?.source === 'claude' ? 8192 : 32000);
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('Policy context byte budget must be a non-negative integer.');
   if (Buffer.byteLength([...parts, footer].join('\n\n')) > maxBytes) throw new Error(`Required policies exceed the ${maxBytes}-byte context budget; reduce policy scope rather than truncating rules.`);
@@ -813,15 +822,17 @@ async function main() {
   const flags = {};
   for (let i=0;i<args.length;i+=2) { if (!args[i].startsWith('--') || args[i+1] === undefined) throw new Error('Arguments must be --name value pairs.'); flags[args[i].slice(2)] = args[i+1]; }
   const config = await loadConfig();
+  // Claude Code has no Axiom MCP server; it reaches memory through this CLI and sets CLAUDECODE=1 in its shells.
+  const source = process.env.CLAUDECODE === '1' ? 'claude' : 'cli';
   let result;
   switch(command) {
-    case 'policy': console.log(await policies(config,flags.cwd,flags.query,{source:'cli'})); return;
+    case 'policy': console.log(await policies(config,flags.cwd,flags.query,{source})); return;
     case 'catalog': result=await catalog(config); break;
-    case 'search': result=await search(config,flags.query || '',{cwd:flags.cwd,limit:flags.limit === undefined ? 12 : Number(flags.limit),mode:flags.mode || 'hybrid',usage:{source:'cli'}}); break;
+    case 'search': result=await search(config,flags.query || '',{cwd:flags.cwd,limit:flags.limit === undefined ? 12 : Number(flags.limit),mode:flags.mode || 'hybrid',usage:{source}}); break;
     case 'embeddings': result=await embeddingStatus(config); break;
     case 'index-embeddings': result=await refreshEmbeddings(config); if (!['ready', 'sleeping'].includes(result.state)) process.exitCode=1; break;
-    case 'read': result=await readNote(config,flags.path,{source:'cli'}); break;
-    case 'write': { let input=''; for await (const chunk of process.stdin) {input+=chunk; if(Buffer.byteLength(input)>2*1024*1024) throw new Error('Input exceeds 2 MiB.');} result=await writeNote(config,flags.path,input,flags.expected,flags['workspace-icon'],{source:'cli'}); break; }
+    case 'read': result=await readNote(config,flags.path,{source}); break;
+    case 'write': { let input=''; for await (const chunk of process.stdin) {input+=chunk; if(Buffer.byteLength(input)>2*1024*1024) throw new Error('Input exceeds 2 MiB.');} result=await writeNote(config,flags.path,input,flags.expected,flags['workspace-icon'],{source}); break; }
     case 'knowledge': { const {getNoteKnowledge} = await import('./knowledge.mjs'); result = await getNoteKnowledge(config, flags.path); break; }
     case 'capture': { let content = ''; for await (const chunk of process.stdin) { content += chunk; if (Buffer.byteLength(content) > 2 * 1024 * 1024) throw new Error('Input exceeds 2 MiB.'); } const {getCaptureSuggestions} = await import('./knowledge.mjs'); result = await getCaptureSuggestions(config, {cwd: flags.cwd, path: flags.path, content}); break; }
     case 'workspace-icons': result=await searchWorkspaceIcons(config,flags.query || '',flags.limit === undefined ? 24 : Number(flags.limit)); break;
