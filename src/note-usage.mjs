@@ -62,6 +62,10 @@ export async function inventoryUsage(config, notes, options = {}) {
   try { const now = nowOf(options); db = await open(config, now); insertInventory(db, notes, now); return {healthy: true, reason: null}; }
   catch (error) { return failed(config, error); } finally { db?.close(); }
 }
+// Live views hear of a receipt when the main database file changes (see live-events.mjs). Closing the last
+// connection checkpoints the WAL into it, but not while another connection (an agent, an activity poll) is open,
+// so a receipt copies itself across at once. Only receipts do this: reads and inventory must not look like usage.
+const announce = db => { try { db.exec('PRAGMA wal_checkpoint(PASSIVE)'); } catch { /* the next close checkpoints */ } };
 // Receipts describe delivery, not comprehension; revision belongs to the delivered bytes.
 export async function recordUsage(config, notes, kind, source, options = {}) {
   if (!['read', 'excerpt', 'context'].includes(kind) || !USAGE_SOURCES.includes(source)) throw new Error('Invalid usage receipt.');
@@ -78,6 +82,7 @@ export async function recordUsage(config, notes, kind, source, options = {}) {
       for (const note of notes) { add.run(note.path, at); count.run(note.path, day, kind); update.run(at, at, at, source, at, note.revision || null, at, at, note.path); event.run(at, note.path, kind, source); }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
+    announce(db);
     return {healthy: true, reason: null};
   } catch (error) { return failed(config, error); } finally { db?.close(); }
 }
@@ -89,6 +94,7 @@ export async function recordWrite(config, notePath, source, options = {}) {
     if (!USAGE_SOURCES.includes(source)) throw new Error('Invalid write source.');
     const now = nowOf(options); db = await open(config, now);
     db.prepare('INSERT INTO events(at, path, kind, source) VALUES (?, ?, ?, ?)').run(iso(now), notePath, 'write', source);
+    announce(db);
     return {healthy: true, reason: null};
   } catch (error) {
     console.warn(`Axiom activity log unavailable: ${error.message}`);

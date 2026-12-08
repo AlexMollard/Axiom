@@ -248,3 +248,72 @@ test('reading activity from a real usage database emits no usage event; a logged
   await settle(900);
   assert.match(buffer, /event: usage/);
 });
+
+test('a usage receipt reaches live views promptly while another connection holds the database open', { timeout: 10000 }, async t => {
+  const { recordUsage } = await import('../src/note-usage.mjs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-sse-held-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const config = { vault: path.join(root, 'vault'), backupDir: path.join(root, 'backups'), configPath: path.join(root, 'config.json'), projects: [], port: 0 };
+  await fs.mkdir(path.join(config.vault, 'Owner'), { recursive: true });
+  await fs.writeFile(config.configPath, JSON.stringify({ vault: config.vault, backupDir: config.backupDir }));
+  await recordUsage(config, [{ path: 'Agents/a.md', revision: 'r' }], 'read', 'claude');
+  const stateDir = path.join(root, '.state');
+  const file = path.join(stateDir, (await fs.readdir(stateDir)).find(name => /^usage-[0-9a-f]+\.sqlite$/.test(name)));
+  // Another agent process, or the server answering an activity poll, has the database open when this receipt commits.
+  const held = new DatabaseSync(file, { readOnly: true });
+  held.prepare('SELECT COUNT(*) FROM events').get();
+  const server = createServer(config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }));
+  const { req, res } = await openSse(server.address().port, '/api/events');
+  t.after(() => { req.destroy(); res.destroy(); });
+  res.setEncoding('utf8');
+  let buffer = '';
+  res.on('data', chunk => { buffer += chunk; });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  try {
+    await recordUsage(config, [{ path: 'Agents/b.md', revision: 'r' }], 'context', 'omp');
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  } finally { held.close(); } // closed before the temporary folder is removed
+  assert.match(buffer, /event: usage/);
+});
+
+test('catalog events name real vault changes only, not reads', { timeout: 15000 }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-sse-reads-only-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const config = { vault: path.join(root, 'vault'), backupDir: path.join(root, 'backups'), configPath: path.join(root, 'config.json'), projects: [], port: 0 };
+  const note = name => path.join(config.vault, 'Agents', name);
+  await fs.mkdir(path.join(config.vault, 'Agents'), { recursive: true });
+  await fs.writeFile(config.configPath, JSON.stringify({ vault: config.vault, backupDir: config.backupDir }));
+  await fs.writeFile(note('Old.md'), '# Old\r\nUnchanged for a day.\r\n');
+  const dayAgo = new Date(Date.now() - 86400000);
+  await fs.utimes(note('Old.md'), dayAgo, dayAgo);
+  const server = createServer(config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }));
+  const { req, res } = await openSse(server.address().port, '/api/events');
+  t.after(() => { req.destroy(); res.destroy(); });
+  res.setEncoding('utf8');
+  let frames = [];
+  res.on('data', chunk => { for (const match of chunk.matchAll(/event: catalog\r?\ndata: (.*)/g)) frames.push(JSON.parse(match[1]).changedPaths); });
+  const settle = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const after = async action => { frames = []; await action(); await settle(700); return frames; };
+  await settle(300);
+
+  // A read: Windows reports last-access and attribute changes; this sets the access time only, as a read does.
+  const read = await after(async () => { await fs.readFile(note('Old.md'), 'utf8'); await fs.utimes(note('Old.md'), new Date(), dayAgo); });
+  assert.deepEqual(read, []);
+  const stamp = new Date(); // whole milliseconds, so the read below can set the same mtime back exactly
+  const edit = await after(async () => { await fs.appendFile(note('Old.md'), 'Edited.\r\n'); await fs.utimes(note('Old.md'), stamp, stamp); });
+  assert.equal(edit.length, 1);
+  assert.ok(edit[0].includes('Agents/Old.md'));
+  const created = await after(() => fs.writeFile(note('New.md'), '# New\r\n'));
+  assert.ok(created.flat().includes('Agents/New.md'));
+  const renamed = await after(() => fs.rename(note('New.md'), note('Moved.md')));
+  assert.ok(renamed.flat().includes('Agents/New.md') && renamed.flat().includes('Agents/Moved.md'));
+  const deleted = await after(() => fs.rm(note('Moved.md')));
+  assert.ok(deleted.flat().includes('Agents/Moved.md'));
+  // Reading the note after its edit is still not a change.
+  assert.deepEqual(await after(() => fs.utimes(note('Old.md'), new Date(Date.now() + 5000), stamp)), []);
+});

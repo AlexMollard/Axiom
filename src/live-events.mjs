@@ -1,4 +1,5 @@
 import { existsSync, watch } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 
 function normalizeRel(filename) {
@@ -17,7 +18,10 @@ function isRelevantVaultChange(filename) {
 
 export function createEventHub(config) {
   const clients = new Set();
-  const pendingPaths = new Set();
+  let pendingPaths = new Map(); // path -> true when a rename (create, delete, move) was heard for it
+  let pendingUnknown = false; // an event without a filename, or more paths than kept: always broadcast
+  const seen = new Map(); // path -> "mtimeMs:size" last heard, to tell real changes from reads
+  let watchingSince = 0;
   let vaultWatcher = null;
   let stateWatcher = null;
   let vaultRetryTimer = null;
@@ -42,15 +46,37 @@ export function createEventHub(config) {
     }
   }
 
-  function scheduleCatalog(filename) {
+  // Windows reports reads too (the watch includes last-access and attribute changes), so a `change` counts
+  // only if the file's mtime or size moved; created, deleted and renamed paths always count. A folder's own
+  // `change` never does: what changed inside it has its own event.
+  async function reallyChanged(rel, renamed) {
+    let key = null;
+    try {
+      const info = await stat(path.join(config.vault, rel));
+      if (info.isDirectory()) return renamed;
+      key = `${info.mtimeMs}:${info.size}`;
+    } catch { /* gone */ }
+    const before = seen.get(rel);
+    if (key === null) seen.delete(rel); else seen.set(rel, key);
+    if (renamed || key === null) return true;
+    // Not heard before: a real change has an mtime from after the watch began.
+    return before === undefined ? Number(key.split(':')[0]) >= watchingSince : before !== key;
+  }
+
+  function scheduleCatalog(eventType, filename) {
     if (closed || !isRelevantVaultChange(filename)) return;
-    if (filename && pendingPaths.size < 256) pendingPaths.add(normalizeRel(filename));
+    if (!filename || pendingPaths.size >= 256) pendingUnknown = true;
+    else { const rel = normalizeRel(filename); pendingPaths.set(rel, pendingPaths.get(rel) || eventType === 'rename'); }
     clearTimeout(catalogTimer);
-    catalogTimer = setTimeout(() => {
+    catalogTimer = setTimeout(async () => {
       if (closed || clients.size === 0) return;
-      const changedPaths = [...pendingPaths].slice(0, 100);
-      pendingPaths.clear();
-      broadcast('catalog', { changedPaths, timestamp: new Date().toISOString() });
+      const heard = pendingPaths, unknown = pendingUnknown;
+      pendingPaths = new Map(); // events during the stats below start the next batch
+      pendingUnknown = false;
+      const changed = [];
+      for (const [rel, renamed] of heard) if (await reallyChanged(rel, renamed)) changed.push(rel);
+      if (closed || (!changed.length && !unknown)) return;
+      broadcast('catalog', { changedPaths: changed.slice(0, 100), timestamp: new Date().toISOString() });
     }, 150);
     catalogTimer.unref?.();
   }
@@ -93,8 +119,9 @@ export function createEventHub(config) {
     if (closed || vaultWatcher || clients.size === 0) return;
     try {
       if (existsSync(config.vault)) {
-        vaultWatcher = watch(config.vault, { recursive: true }, (_eventType, filename) => {
-          scheduleCatalog(filename);
+        watchingSince = Date.now();
+        vaultWatcher = watch(config.vault, { recursive: true }, (eventType, filename) => {
+          scheduleCatalog(eventType, filename);
         });
         vaultRetries = 0;
         vaultWatcher.on('error', () => {
@@ -150,6 +177,8 @@ export function createEventHub(config) {
     stateRetries = 0;
     pingTimer = null;
     pendingPaths.clear();
+    pendingUnknown = false;
+    seen.clear(); // unwatched changes go unheard, so the next watch starts fresh
     try { vaultWatcher?.close(); } catch {}
     try { stateWatcher?.close(); } catch {}
     vaultWatcher = null;
