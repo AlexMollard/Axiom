@@ -123,11 +123,13 @@ function sizeLabel(sprite, viewHeight, tanV) {
   sprite.scale.set((y * width) / height, y, 1);
 }
 
-const VERBS = { read: 'read', excerpt: 'searched', context: 'pulled into context', write: 'wrote', external: 'changed outside Axiom' };
+// Short verbs for the rows, so titles get the room; screen readers hear the full phrase.
+const VERBS = { read: 'read', excerpt: 'searched', context: 'context', write: 'wrote', external: 'edited outside' };
+const SAID = { read: 'read', excerpt: 'searched', context: 'pulled into context', write: 'wrote', external: 'changed outside Axiom' };
 const since = ms => (ms < 10000 ? 'now' : ms < 60000 ? `${Math.floor(ms / 1000)}s` : ms < 3600000 ? `${Math.floor(ms / 60000)}m` : ms < DAY ? `${Math.floor(ms / 3600000)}h` : `${Math.floor(ms / DAY)}d`);
 const describe = (row, notes) => {
   const who = row.source ?? 'A change', what = row.paths.length > 1 ? `${row.paths.length} notes` : notes.get(row.paths[0])?.title ?? row.paths[0];
-  return row.kind === 'external' ? `${what} changed outside Axiom` : `${who} ${VERBS[row.kind] ?? row.kind} ${what}`;
+  return row.kind === 'external' ? `${what} changed outside Axiom` : `${who} ${SAID[row.kind] ?? row.kind} ${what}`;
 };
 
 // The live activity log in the corner: newest at the bottom, older rows fading. Re-renders on events, and every
@@ -151,8 +153,10 @@ function ActivityLog({ rows, replay, notes, open, onOpen, cinematic, onPick }) {
   if (!open) return <button type="button" className="graph-3d-log-open" onClick={() => onOpen(true)}>Activity</button>;
   const now = Date.now();
   const title = path => notes.get(path)?.title ?? path.split('/').at(-1).replace(/\.md$/, '');
+  // A span, not a <button>: a button is always an inline-block, so a long title would drop below the verb and escape the 2-line clamp.
   const note = path => (
-    <button type="button" className="graph-3d-log-note" style={{ color: workspaceColor(notes.get(path)?.ws ?? 'global') }} onClick={() => onPick(path)} title={title(path)}>{title(path)}</button>
+    <span role="button" tabIndex={0} className="graph-3d-log-note" style={{ color: workspaceColor(notes.get(path)?.ws ?? 'global') }} onClick={() => onPick(path)}
+      onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onPick(path); } }} title={`${title(path)}\n${path}`}>{title(path)}</span>
   );
   return (
     <section className={`graph-3d-log${cinematic ? ' is-cinematic' : ''}`} aria-label={replay ? 'Replayed activity' : 'Live activity'}>
@@ -168,7 +172,7 @@ function ActivityLog({ rows, replay, notes, open, onOpen, cinematic, onPick }) {
             <li key={row.id} style={{ opacity: 0.4 + (0.6 * (i + 1)) / rows.length }} className={expanded === row.id ? 'is-open' : ''}>
               <span className="graph-3d-log-dot" style={{ background: AGENT_COLORS[row.source] ?? WRITE_COLOR }} aria-hidden="true" />
               <span className="graph-3d-log-text">
-                {row.kind === 'external' ? <>{note(row.paths[0])} <span>changed outside Axiom</span></> : <>
+                {row.kind === 'external' ? <>{note(row.paths[0])} <span>{VERBS.external}</span></> : <>
                   <b>{row.source}</b> <span>{VERBS[row.kind] ?? row.kind}</span>{' '}
                   {many ? <button type="button" className="graph-3d-log-more" aria-expanded={expanded === row.id} onClick={() => setExpanded(expanded === row.id ? null : row.id)}>· {row.paths.length} notes</button> : note(row.paths[0])}
                 </>}
