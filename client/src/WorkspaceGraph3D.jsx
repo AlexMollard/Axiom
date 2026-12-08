@@ -4,6 +4,7 @@ import { AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, Canvas
 import { CircleHelp, Clapperboard, Pause, PictureInPicture2, Play } from 'lucide-react';
 import { cameraKey, clampPitch, flyVector, nextFlySpeed, speedLabel } from './camera-controls.mjs';
 import { createShots } from './cinematic-shots.mjs';
+import { paceBatch } from './live-pacing.mjs';
 import { subscribeVaultEvents } from './live-sync.mjs';
 import { savedHere } from './desktop-bridge.mjs';
 import { workspaceColor } from './workspace-colors.mjs';
@@ -663,9 +664,13 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
     const arrive = (orb, event, now) => { orb.idleSince = now; if (!orb.beamed.delete(event)) pulse(event.path, event.kind, colorOf(event)); };
     const stepOrb = (orb, now) => {
       if (!orb.leg && orb.queue.length) {
-        const event = orb.queue.shift(), target = placed(event.path), at = orb.at;
-        if (target && orb.pos && !reduced) orb.leg = { event, from: { ...orb.pos }, start: now, duration: Math.max(150, 900 / (1 + orb.queue.length)) };
-        else if (target) { orb.pos = { x: target.x, y: target.y, z: target.z }; arrive(orb, event, now); } // first sighting, or reduced motion: jump
+        const event = orb.queue.shift(), target = placed(event.path);
+        // At first, or after it has faded, the orb sets out from its harness: a new burst is not a hop from the last one's notes.
+        if (!orb.pos || now - orb.idleSince > ORB_IDLE + ORB_FADE) { const { x, y, z } = harnesses.get(event.source).group.position; orb.pos = { x, y, z }; orb.at = null; }
+        const at = orb.at;
+        // A watchable pace for a burst; only a real backlog (a big search, fast replay) hurries the legs.
+        if (target && !reduced) orb.leg = { event, from: { ...orb.pos }, start: now, duration: Math.max(150, Math.min(900, 3600 / (1 + orb.queue.length))) };
+        else if (target) { orb.pos = { x: target.x, y: target.y, z: target.z }; arrive(orb, event, now); } // reduced motion: jump
         if (target) { if (at) hop(event.source, at, event, now, orb.leg?.duration ?? 0); orb.at = event.path; }
       }
       if (orb.leg) {
@@ -824,7 +829,8 @@ export default function WorkspaceGraph3D({ graph, selected, spotlight, term, onS
       for (const event of fresh) { events.push(event); remember(event.path, event); }
       since = [since, body.activity.at(-1)?.at, body.events.at(-1)?.at].filter(Boolean).sort().at(-1);
       countHarnesses(); // before the visits, so a harness's first event already has its node to beam from
-      if (live) for (const event of fresh) whenLive(() => visit(event));
+      // A batch is played out, not dropped in one frame: a hook's burst of notes becomes a sweep of beams and a tour.
+      if (live) paceBatch(fresh).forEach((delay, i) => setTimeout(() => whenLive(() => visit(fresh[i])), delay));
       else { const known = new Set(data.nodes.map(node => node.path)); for (const event of fresh.filter(item => known.has(item.path)).slice(-LOG_ROWS)) logEvent(event); } // opens with the latest few
       paint();
     };
