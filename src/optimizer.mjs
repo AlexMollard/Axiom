@@ -1068,7 +1068,7 @@ export async function runMemoryOptimization(config, options = {}) {
   onProgress({ phase: dryRun ? 'Preparing preview report...' : 'Snapshotting vault and applying changes...', completedBatches: totalBatches, totalBatches });
   const { snapshotId, counts, applied } = await applyOptimizationActions(config, proposedActions, { dryRun, byPath, pins });
   if (health.brokenLinks?.length) {
-    warnings.push(`${health.brokenLinks.length} notes had broken links before optimization; inspect after applying.`);
+    warnings.push(`${health.brokenLinks.length} notes had unresolved links before optimization. These are read-only notices, not pending changes; inspect Memory health.`);
   }
 
   const finishedAt = new Date().toISOString();

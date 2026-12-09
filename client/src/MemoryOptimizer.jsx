@@ -409,9 +409,10 @@ export default function MemoryOptimizer({ groups, onCatalogChanged, onOpenSplit 
           )}
           {activeRun.warnings?.length > 0 && (
             <div className="cleanup-notice">
-              <strong>Run notes</strong>
+              <strong>Read-only run notices</strong>
+              <p className="cleanup-meta">Warnings here are not pending actions. Optimization changes are already applied unless this was a preview run.</p>
               <ul>
-                {activeRun.warnings.map((w, idx) => <li key={idx}>{w}</li>)}
+                {activeRun.warnings.map((w, idx) => <li key={idx}>{w}{/broken links|unresolved links|Memory health/i.test(w) && <> <a href="/?view=health">Open Memory health</a></>}</li>)}
               </ul>
             </div>
           )}
