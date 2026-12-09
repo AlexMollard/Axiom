@@ -1,9 +1,6 @@
 name: Release signed Axiom desktop
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
