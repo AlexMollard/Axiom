@@ -18,7 +18,25 @@ const API_ORDER = ['anthropic', 'openai', 'gemini'];
 const MAX_RUN_HISTORY = 25;
 const MAX_BATCH_BYTES = 11 * 1024;
 const BATCH_CONCURRENCY = 3;
-const AGY_MAX_INLINE_CHARS = 28000;
+
+export function agyCliRequest(prompt, model = '') {
+  const args = ['--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json'];
+  if (model) args.push('--model', model);
+  return {args, stdin: JSON.stringify({event: 'user', message: {content: prompt}}) + '\n'};
+}
+
+export function parseAgyStreamResult(output) {
+  const lines = String(output || '').split(/\r?\n/).filter(Boolean);
+  let result = null;
+  for (const line of lines) {
+    let event;
+    try { event = JSON.parse(line); } catch { throw new Error('agy stream output contained invalid JSON.'); }
+    if (event.event === 'result') result = event.result;
+  }
+  if (!result) throw new Error('agy stream completed without a result event.');
+  if (result.status && result.status !== 'SUCCESS') throw new Error(result.error || `agy stream ended with ${result.status}.`);
+  return String(result.response || '');
+}
 const MAX_DEEP_FILES_PER_BATCH = 6;
 const MAX_DEEP_EXCERPT_CHARS = 1400;
 const MAX_STDOUT_BYTES = 8 * 1024 * 1024;
@@ -239,14 +257,9 @@ function runSubprocess(executable, args, stdinText, { timeoutMs, signal } = {}) 
 
 async function invokeCliProvider(providerId, executable, prompt, { model, timeoutMs, signal }) {
   if (providerId === 'agy') {
-    if (prompt.length > AGY_MAX_INLINE_CHARS) {
-      throw new Error(`Prompt exceeds Windows agy inline CLI limit (${prompt.length} > ${AGY_MAX_INLINE_CHARS} chars).`);
-    }
-    const args = ['--disable-slash-commands', '--output-format', 'text'];
-    if (model) args.push('--model', model);
-    args.push(`--print=${prompt}`);
-    const res = await runSubprocess(executable, args, null, { timeoutMs, signal });
-    return { text: res.text, modelUsed: model || 'agy-default' };
+    const request = agyCliRequest(prompt, model);
+    const res = await runSubprocess(executable, request.args, request.stdin, { timeoutMs, signal });
+    return { text: parseAgyStreamResult(res.text), modelUsed: model || 'agy-default' };
   }
   if (providerId === 'omp') {
     const args = ['-p', '--no-session', '--no-tools', '--no-lsp', '--mode', 'text', '--thinking=high'];

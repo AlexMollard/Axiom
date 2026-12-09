@@ -13,6 +13,8 @@ import {
   inspectNoteRepoReferences,
   parseModelJson,
   detectFormatIssues,
+  agyCliRequest,
+  parseAgyStreamResult,
   runMemoryOptimization,
 } from '../src/optimizer.mjs';
 import { createServer } from '../src/server.mjs';
@@ -41,6 +43,21 @@ async function fixture(t) {
   await saveFromEditor(config, 'Agents/Workspace icons.md', serializeWorkspaceIcons({ alpha: 'code', global: 'globe', personal: 'user' }), 'new');
   return { root, vault, backupDir, repoRoot, config };
 }
+
+test('agy prompts use stdin instead of the Windows command line and parse stream results', () => {
+  const prompt = 'x'.repeat(35208);
+  const request = agyCliRequest(prompt, 'gemini-test');
+  assert.deepEqual(request.args, ['--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json', '--model', 'gemini-test']);
+  assert.ok(request.args.join(' ').length < 200, 'prompt must not be passed on the command line');
+  assert.deepEqual(JSON.parse(request.stdin), {event: 'user', message: {content: prompt}});
+  const output = [
+    JSON.stringify({event: 'init', conversation_id: 'test'}),
+    JSON.stringify({event: 'step_update', step_update: {step_type: 'agent_response', text_delta: 'ignored'}}),
+    JSON.stringify({event: 'result', result: {status: 'SUCCESS', response: '{"actions":[]}'}}),
+  ].join('\n');
+  assert.equal(parseAgyStreamResult(output), '{"actions":[]}');
+  assert.throws(() => parseAgyStreamResult(JSON.stringify({event: 'result', result: {status: 'ERROR', error: 'failed'}})), /failed/);
+});
 
 test('optimizer settings save with CAS and never expose stored apiKey', async t => {
   const { config } = await fixture(t);
