@@ -12,7 +12,7 @@ import {recordUsage, recordWrite, USAGE_SOURCES} from './note-usage.mjs';
 import {queryWords, lexicalTerms, rankEntries, passageEvidence} from './search-index.mjs';
 import {embeddingSettings, embeddingStatus, semanticSearch} from './embeddings.mjs';
 import {syncVaultIndex, queryVaultFts} from './vault-index.mjs';
-
+import {locateProjects, validateProjectLocations} from './project-locations.mjs';
 const appDir = path.dirname(fileURLToPath(import.meta.url));
 const hash = value => createHash('sha256').update(value).digest('hex');
 const crlf = text => text.replace(/\r?\n/g, '\r\n');
@@ -36,6 +36,7 @@ export async function loadConfig(configPath = process.env.AXIOM_CONFIG || proces
     ids.add(project.id);
   }
   config.projects ||= [];
+  validateProjectLocations(config.projects);
   config.indexPath = path.join(path.dirname(path.resolve(configPath)), '.state', `index-${hash(config.vault).slice(0, 16)}.sqlite`);
   config.configPath = path.resolve(configPath);
   embeddingSettings(config);
@@ -785,6 +786,7 @@ async function backupUnlocked(config) {
   }
 }
 export {locked, safePath, readRawNote, prepareMarkdown, commitMarkdown, backupUnlocked, hash, crlf};
+export {locateProjects};
 
 export async function restore(config, snapshot, target) {
   const root = path.resolve(snapshot);
@@ -828,7 +830,7 @@ async function main() {
   switch(command) {
     case 'policy': console.log(await policies(config,flags.cwd,flags.query,{source})); return;
     case 'catalog': result=await catalog(config); break;
-    case 'search': result=await search(config,flags.query || '',{cwd:flags.cwd,limit:flags.limit === undefined ? 12 : Number(flags.limit),mode:flags.mode || 'hybrid',usage:{source}}); break;
+    case 'locate': result=await locateProjects(config,{project:flags.project,query:flags.query,role:flags.role,cwd:flags.cwd}); break;
     case 'embeddings': result=await embeddingStatus(config); break;
     case 'index-embeddings': result=await refreshEmbeddings(config); if (!['ready', 'sleeping'].includes(result.state)) process.exitCode=1; break;
     case 'read': result=await readNote(config,flags.path,{source}); break;
@@ -850,7 +852,7 @@ async function main() {
     }
     case 'backup': result=await backup(config); break;
     case 'restore': if(!flags.snapshot || !flags.target) throw new Error('restore requires --snapshot and --target.'); result=await restore(config,flags.snapshot,flags.target); break;
-    default: throw new Error('Commands: policy, catalog, search, read, write, knowledge, capture, embeddings, index-embeddings, workspace-icons, optimizer-status, optimize, backup, restore.');
+    default: throw new Error('Commands: policy, catalog, search, read, write, knowledge, capture, locate, embeddings, index-embeddings, workspace-icons, optimizer-status, optimize, backup, restore.');
   }
   console.log(JSON.stringify(result,null,2));
 }

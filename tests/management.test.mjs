@@ -30,8 +30,19 @@ test('workspace metadata persists, defaults work, validates icon uniqueness and 
   await assert.rejects(updateWorkspace(config, {...updated, expectedRevision: first.revision}), {status: 409});
   const beta = await workspaceDetail(config, 'beta');
   await assert.rejects(updateWorkspace(config, {...beta, icon: 'boxes', expectedRevision: beta.revision}), /more than one workspace/);
+  const related = await updateWorkspace(config, {
+    ...updated,
+    aliases: ['primary-client'],
+    relatedProjects: ['beta'],
+    locations: [{path: path.join(path.dirname(config.vault), 'alpha-client'), role: 'client', preferred: true}],
+    expectedRevision: updated.revision,
+  });
+  assert.deepEqual(related.aliases, ['primary-client']);
+  assert.deepEqual(related.relatedProjects, ['beta']);
+  assert.equal(related.locations[0].role, 'client');
+  assert.equal(related.root, path.join(path.dirname(config.vault), 'alpha-client'));
   await saveFromEditor(config, notePath, '# New note', 'new');
-  await assert.rejects(deleteWorkspace(config, 'alpha', updated.revision), {status: 409});
+  await assert.rejects(deleteWorkspace(config, 'alpha', related.revision), {status: 409});
 });
 
 test('notes and workspaces restore exact bytes, protect controls and reject collisions', async t => {

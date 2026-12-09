@@ -149,7 +149,7 @@ kbd { border: 1px solid var(--border); border-radius: 4px; color: var(--faint); 
 .panel-projects .project-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
 .panel-projects .project-card { min-height: 82px; background: var(--surface-inset); }
 .project-card > span:nth-child(2) { min-width: 0; flex: 1; }
-.management-dialog { width: min(620px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--fg); }
+.management-dialog { width: min(780px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--fg); }
 .management-dialog::backdrop { background: rgba(0, 0, 0, .65); }
 .management-dialog-inner { padding: 24px; }
 .management-dialog h2 { margin: 0 0 16px; }
@@ -161,6 +161,16 @@ kbd { border: 1px solid var(--border); border-radius: 4px; color: var(--faint); 
 .icon-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px; max-height: 180px; overflow: auto; margin: 10px 0; }
 .icon-picker button { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--fg); overflow-wrap: anywhere; cursor: pointer; }
 .icon-picker button[aria-pressed="true"] { border-color: var(--accent); }
+.location-settings { display: grid; gap: 14px; }
+.location-settings .field-help { display: block; margin: 0; color: var(--muted); }
+.location-settings small { color: var(--muted); }
+.location-settings select[multiple] { min-height: 92px; }
+.location-list { display: grid; gap: 10px; }
+.location-row { display: grid; grid-template-columns: 120px minmax(220px, 1fr) auto auto; align-items: end; gap: 10px; padding: 12px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-inset); }
+.location-row .location-preferred { display: flex; align-items: center; min-height: 40px; gap: 7px; white-space: nowrap; }
+.location-preferred input { width: 16px; min-height: auto; accent-color: var(--accent); }
+.location-row > .button { padding-inline: 10px; }
+@media (max-width: 740px) { .location-row { grid-template-columns: minmax(0, 1fr) auto; } .location-row .location-path { grid-column: 1 / -1; grid-row: 2; } .location-row .location-preferred { grid-column: 1; } }
 .management-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .management-delete { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 16px; }
 .management-error { color: var(--error); overflow-wrap: anywhere; }

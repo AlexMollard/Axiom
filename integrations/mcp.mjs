@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {z} from 'zod';
-import {loadConfig, policies, readNote, search, writeNote} from '../src/memory.mjs';
+import {loadConfig, locateProjects, policies, readNote, search, writeNote} from '../src/memory.mjs';
 import {searchWorkspaceIcons, WORKSPACE_ICONS_PATH} from '../src/workspace-icons.mjs';
 
 const {version} = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
@@ -49,6 +49,9 @@ export function createMcpServer(config, {cwd = process.cwd()} = {}) {
     all: z.boolean().optional(), includeInactive: z.boolean().optional(), workspace: z.string().optional(), owner: z.string().optional(), review: z.string().optional(), mode: z.enum(['lexical', 'hybrid']).optional()
   }, async (args, signal) => search(await getConfig(), args.query, {...args, cwd: resolveCwd(args.cwd), usage: mcpUsage(), signal}));
   register('read', 'Read a Markdown note and its current revision.', {path: z.string()}, async args => readNote(await getConfig(), args.path, mcpUsage()));
+  register('locate', 'Find configured project locations by project, alias, role or working directory. Related workspaces are included so agents can resolve a client to its server and vice versa.', {
+    project: z.string().optional(), query: z.string().optional(), role: z.string().optional(), cwd: z.string().optional()
+  }, async args => locateProjects(await getConfig(), {...args, cwd: args.cwd === undefined ? undefined : resolveCwd(args.cwd)}));
   register('write', 'Write an agent-owned Markdown note using its current revision or new. Owner and protected notes cannot be written.', {
     path: z.string(), content: z.string(), expectedRevision: z.string(), workspaceIcon: z.string().optional()
   }, async args => {

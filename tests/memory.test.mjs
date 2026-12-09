@@ -7,7 +7,7 @@ import {get as httpGet} from 'node:http';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
-import {loadConfig, catalog, readNote, writeNote, search, policies, backup, restore, isProtectedPath, locked, hash} from '../src/memory.mjs';
+import {loadConfig, locateProjects, catalog, readNote, writeNote, search, policies, backup, restore, isProtectedPath, locked, hash} from '../src/memory.mjs';
 import {createServer} from '../src/server.mjs';
 import {serializeWorkspaceIcons} from '../src/workspace-icons.mjs';
 
@@ -50,6 +50,29 @@ test('configuration defaults to private Axiom directory and respects overrides',
   delete process.env.SHARED_BRAIN_CONFIG;
   await assert.rejects(loadConfig(), {code: 'ENOENT'});
 });
+
+test('structured project locations support aliases, roles and related workspaces', () => {
+  const config = {projects: [
+    {id: 'game', name: 'Handball', root: 'C:/work/game', aliases: ['handball1'], locations: [{path: 'C:/work/game', role: 'client', preferred: true}]},
+    {id: 'server', name: 'GameCore', root: 'C:/work/server', aliases: ['game-server'], relatedProjects: ['game'], locations: [{path: 'C:/work/server', role: 'server', preferred: true}, {path: 'C:/work/server/tools', role: 'tools'}]},
+  ]};
+  const found = locateProjects(config, {query: 'where is the handball server'});
+  assert.deepEqual(found.map(item => [item.project, item.role, item.path, item.related]), [['server', 'server', 'C:/work/server', true]]);
+  assert.deepEqual(locateProjects(config, {query: 'server'}).map(item => item.project), ['server']);
+  assert.equal(locateProjects(config, {project: 'handball1'})[0].project, 'game');
+  assert.deepEqual(locateProjects(config, {query: 'unknown'}), []);
+});
+
+test('location lookup keeps legacy roots queryable', () => {
+  const config = {projects: [{id: 'alpha', root: 'C:/work/alpha', additionalRoots: ['C:/work/alpha-old']}]};
+  const found = locateProjects(config, {project: 'alpha'});
+  assert.deepEqual(found.map(item => [item.path, item.role, item.preferred]), [
+    ['C:/work/alpha', 'repository', true],
+    ['C:/work/alpha-old', 'repository', false],
+  ]);
+});
+
+
 
 test('owner writes, path traversal, and junction escapes cannot mutate protected content',async t=>{
   const {root,config}=await fixture(t);

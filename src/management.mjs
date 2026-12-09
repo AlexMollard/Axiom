@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {loadConfig, catalog, locked, safePath, readRawNote, prepareMarkdown, commitMarkdown, backupUnlocked, hash, crlf} from './memory.mjs';
 import {WORKSPACE_ICONS_PATH, readWorkspaceIcons, validateWorkspaceIcons, serializeWorkspaceIcons} from './workspace-icons.mjs';
 import {embeddingSettings} from './embeddings.mjs';
-import {sanitizeOptimizerSettings, validateOptimizerSettings} from './optimizer.mjs';
+import {applyProjectLocations, projectLocations, validateProjectLocations} from './project-locations.mjs';
 
 const protectedPaths = new Set(['owner/policies.md', 'owner/preferences.md', 'owner/reviews.md', WORKSPACE_ICONS_PATH.toLowerCase()]);
 export const protectedDeletionReason = value => typeof value === 'string' && protectedPaths.has(value.toLowerCase()) ? 'This control note cannot be deleted.' : null;
@@ -94,7 +94,7 @@ async function detail(config, id) {
     : id === 'personal'
       ? 'The personal workspace cannot be deleted.'
       : notes.map(note => protectedDeletionReason(note.path)).find(Boolean) || null;
-  return {id, name, group, icon, pins, revision, noteCount: notes.length, isSystem: !project || id === 'personal', deleteBlockedReason, ...(project ? {root: project.root, ...(project.additionalRoots ? {additionalRoots: project.additionalRoots} : {})} : {})};
+  return {id, name, group, icon, pins, revision, noteCount: notes.length, isSystem: !project || id === 'personal', deleteBlockedReason, ...(project ? {root: project.root, ...(project.additionalRoots ? {additionalRoots: project.additionalRoots} : {}), aliases: [...(project.aliases || [])], relatedProjects: [...(project.relatedProjects || [])], locations: projectLocations(project), availableProjects: config.projects.filter(item => item.id !== id).map(item => ({id: item.id, name: item.name || item.id}))} : {})};
 }
 export async function workspaceDetail(config, id) { await refresh(config); return detail(config, id); }
 async function writeIcons(config, assignments) {
@@ -102,7 +102,7 @@ async function writeIcons(config, assignments) {
   const {revision} = await readWorkspaceIcons(config);
   await commitMarkdown(config, await prepareMarkdown(config, WORKSPACE_ICONS_PATH, serializeWorkspaceIcons(assignments), revision));
 }
-export async function updateWorkspace(config, {id, name, icon, group, pins, expectedRevision}) {
+export async function updateWorkspace(config, {id, name, icon, group, pins, aliases, relatedProjects, locations, expectedRevision}) {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 120 || /[\r\n\0]/.test(name)) throw new Error('Workspace name must be 1-120 characters on one line.');
   if (id === 'personal') {
     if (group !== undefined && !['personal', 'work', 'home'].includes(group)) throw new Error('Invalid workspace group.');
@@ -124,7 +124,11 @@ export async function updateWorkspace(config, {id, name, icon, group, pins, expe
     if (icon === null) delete next[id]; else next[id] = icon;
     await validateWorkspaceIcons(next);
     const project = raw.projects?.find(item => item.id === id);
-    if (project) project.name = name.trim(); else { raw.workspaceNames ||= {}; raw.workspaceNames[id] = name.trim(); }
+    if (project) {
+      project.name = name.trim();
+      applyProjectLocations(project, {aliases, relatedProjects, locations});
+      validateProjectLocations(raw.projects);
+    } else { raw.workspaceNames ||= {}; raw.workspaceNames[id] = name.trim(); }
     raw.workspaceGroups ||= {};
     if (id === 'personal') delete raw.workspaceGroups[id];
     else if (group === 'home') raw.workspaceGroups[id] = 'home';

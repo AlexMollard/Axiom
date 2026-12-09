@@ -36,7 +36,7 @@ test('MCP SDK tools preserve scope, revisions and ownership', async t => {
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   t.after(async () => { await client.close(); await server.close(); });
-  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['capture_suggestions', 'knowledge', 'policy', 'read', 'search', 'workspace_icon_search', 'write']);
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['capture_suggestions', 'knowledge', 'locate', 'policy', 'read', 'search', 'workspace_icon_search', 'write']);
   const make = (project, body) => call(client, 'write', {path: `Agents/Memory/Projects/${project}/quartz.md`, content: `---\r\nstatus: current\r\n---\r\n# Quartz\r\n${body}`, expectedRevision: 'new'});
   const alpha = value(await make('alpha', 'alpha secret'));
   await make('beta', 'beta secret');
@@ -62,6 +62,8 @@ test('MCP SDK tools preserve scope, revisions and ownership', async t => {
   assert.equal(know.path, alpha.path);
   const betaScoped = value(await call(client, 'search', {query: 'quartz', cwd: path.join(path.dirname(cwd), 'beta')}));
   assert.ok(betaScoped.items.some(item => item.path.includes('/beta/')));
+  const locations = value(await call(client, 'locate', {project: 'alpha'}));
+  assert.deepEqual(locations.map(location => [location.project, location.path]), [['alpha', path.resolve(cwd)]]);
   assert.ok(betaScoped.items.every(item => !item.path.includes('/alpha/')));
   const usage = await getNoteUsage(config, await catalog(config), {targetPath: 'Owner/Policies.md'});
   assert.equal(usage.note.usage.lastSource, 'copilot');

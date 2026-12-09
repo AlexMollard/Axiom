@@ -26,7 +26,11 @@ axiom-memory catalog
 axiom-memory search --cwd "C:/work/sample" --query "deployment"
 axiom-memory read --path "Agents/Memory/General/example.md"
 axiom-memory workspace-icons --query "server"
+axiom-memory locate --project "sample" --role "server"
+axiom-memory locate --query "sample server"
 ```
+The MCP equivalent is `locate`. Project settings can store aliases, related workspaces, and named absolute paths with roles such as `client`, `server`, or `tools`; legacy `root` and `additionalRoots` mappings remain queryable as `repository` locations. Related workspace links are traversed as undirected, but Axiom returns every match rather than choosing silently when metadata is ambiguous.
+
 
 For a new agent note, pipe Markdown on stdin and use `--expected new`. Before the first note in an unassigned workspace, select an unused canonical icon from `workspace-icons` and pass its slug with `--workspace-icon`; later notes in that workspace may omit it. Replace the example slug with the unused result you selected:
 

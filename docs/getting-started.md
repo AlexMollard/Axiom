@@ -69,7 +69,7 @@ This was tested with Copilot CLI 1.0.115-7 on Windows. The Copilot cloud agent r
 
 ### Other MCP clients
 
-The official-SDK stdio server exposes policy, search, read, guarded agent writes, unused icons and capture suggestions. It does not expose human editing, review, deletion, administration or history restore. Configure it in the client's MCP settings; the exact configuration wrapper depends on the client:
+The official-SDK stdio server exposes policy, project location lookup, search, read, guarded agent writes, unused icons and capture suggestions. It does not expose human editing, review, deletion, administration or history restore. Configure it in the client's MCP settings; the exact configuration wrapper depends on the client:
 
 ```json
 {
