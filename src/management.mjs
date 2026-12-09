@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {loadConfig, catalog, locked, safePath, readRawNote, prepareMarkdown, commitMarkdown, backupUnlocked, hash, crlf} from './memory.mjs';
 import {WORKSPACE_ICONS_PATH, readWorkspaceIcons, validateWorkspaceIcons, serializeWorkspaceIcons} from './workspace-icons.mjs';
 import {embeddingSettings} from './embeddings.mjs';
+import {sanitizeOptimizerSettings, validateOptimizerSettings} from './optimizer.mjs';
 import {applyProjectLocations, projectLocations, validateProjectLocations} from './project-locations.mjs';
 
 const protectedPaths = new Set(['owner/policies.md', 'owner/preferences.md', 'owner/reviews.md', WORKSPACE_ICONS_PATH.toLowerCase()]);

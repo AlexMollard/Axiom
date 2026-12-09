@@ -830,6 +830,7 @@ async function main() {
   switch(command) {
     case 'policy': console.log(await policies(config,flags.cwd,flags.query,{source})); return;
     case 'catalog': result=await catalog(config); break;
+    case 'search': result=await search(config,flags.query || '',{cwd:flags.cwd,limit:flags.limit === undefined ? 12 : Number(flags.limit),mode:flags.mode || 'hybrid',usage:{source}}); break;
     case 'locate': result=await locateProjects(config,{project:flags.project,query:flags.query,role:flags.role,cwd:flags.cwd}); break;
     case 'embeddings': result=await embeddingStatus(config); break;
     case 'index-embeddings': result=await refreshEmbeddings(config); if (!['ready', 'sleeping'].includes(result.state)) process.exitCode=1; break;
