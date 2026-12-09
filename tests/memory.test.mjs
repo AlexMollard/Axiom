@@ -7,7 +7,8 @@ import {get as httpGet} from 'node:http';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
-import {loadConfig, locateProjects, catalog, readNote, writeNote, search, policies, backup, restore, isProtectedPath, locked, hash} from '../src/memory.mjs';
+import {loadConfig, locateProjects, catalog, readNote, writeNote, saveFromEditor, search, policies, backup, restore, isProtectedPath, locked, hash} from '../src/memory.mjs';
+import {findPortablePathIssues} from '../src/portable-paths.mjs';
 import {createServer} from '../src/server.mjs';
 import {serializeWorkspaceIcons} from '../src/workspace-icons.mjs';
 
@@ -299,4 +300,29 @@ test('linked CLI executes from an unrelated working directory', async t => {
   assert.equal(delivered.path, original.path);
   assert.equal(delivered.revision, original.revision);
   assert.equal(delivered.content, original.content);
+});
+
+test('portable-path detection finds drive, UNC and POSIX paths while URLs, vault-relative notes and the source field stay allowed', async t => {
+  const {config} = await fixture(t);
+  const detected = findPortablePathIssues('Repro at C:\\work\\game, logs on \\\\server\\share\\data, config in /home/alex/.config, build dir /tmp/build, sandbox /workspaces/ci and home ~/notes.');
+  assert.deepEqual(detected.map(issue => [issue.path, issue.kind, issue.line]), [
+    ['C:\\work\\game', 'windows-drive', 1],
+    ['\\\\server\\share\\data', 'unc', 1],
+    ['/home/alex/.config', 'posix', 1],
+    ['/tmp/build', 'posix', 1],
+    ['/workspaces/ci', 'posix', 1],
+    ['~/notes', 'home', 1],
+  ]);
+  assert.equal(findPortablePathIssues('See https://example.com/home/user and file:///C:/Users/alex/doc.md.\r\nRelated: Agents/Memory/General/Using the vault.md').length, 0);
+  assert.equal(findPortablePathIssues('---\r\nsource: C:/Users/alex.mollard/Axiom/docs/agent-memory.md\r\ntitle: Evidence\r\n---\r\nBody cites source: only in frontmatter.').length, 0);
+  const content = '---\r\nsource: C:/Users/alex/ev.md\r\n---\r\n# Repro\r\nBuild at D:\\Temp\\build.\r\n';
+  await assert.rejects(writeNote(config, 'Agents/Memory/Projects/alpha/paths.md', content, 'new'), /Machine-specific absolute paths are not portable/);
+  await assert.rejects(readNote(config, 'Agents/Memory/Projects/alpha/paths.md'), {code: 'ENOENT'});
+  const saved = await saveFromEditor(config, 'Agents/Memory/Projects/alpha/paths.md', content, 'new');
+  assert.match(saved.content, /Build at D:\\Temp\\build\./);
+  await assert.rejects(writeNote(config, saved.path, saved.content, saved.revision), /Machine-specific absolute paths are not portable/);
+});
+
+test('drive path with double slash is blocked while URL schemes stay allowed', () => {
+  assert.deepEqual(findPortablePathIssues('Repro at C://work/file, docs at https://example.com/a and file:///C:/Users/alex/doc.md.').map(issue => [issue.path, issue.kind, issue.line]), [['C://work/file', 'windows-drive', 1]]);
 });

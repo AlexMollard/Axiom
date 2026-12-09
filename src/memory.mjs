@@ -12,6 +12,7 @@ import {recordUsage, recordWrite, USAGE_SOURCES} from './note-usage.mjs';
 import {queryWords, lexicalTerms, rankEntries, passageEvidence} from './search-index.mjs';
 import {embeddingSettings, embeddingStatus, semanticSearch} from './embeddings.mjs';
 import {syncVaultIndex, queryVaultFts} from './vault-index.mjs';
+import {findPortablePathIssues} from './portable-paths.mjs';
 import {locateProjects, validateProjectLocations} from './project-locations.mjs';
 const appDir = path.dirname(fileURLToPath(import.meta.url));
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -548,6 +549,11 @@ async function locked(config, action) {
 // `usage` names the agent for the activity log; human-approved maintenance (the optimizer) passes none.
 export async function writeNote(config, relative, content, expectedRevision, workspaceIcon, usage = null) {
   if (typeof relative !== 'string' || !relative.startsWith('Agents/') || !/\.md$/i.test(relative)) throw new Error('Writes are restricted to Markdown files under Agents/.');
+  const issues = findPortablePathIssues(content);
+  if (issues.length) {
+    const found = issues.slice(0, 5).map(issue => `${issue.path} (line ${issue.line})`).join('; ');
+    throw new Error(`Machine-specific absolute paths are not portable and were not saved: ${found}. Replace drive, UNC, home and POSIX absolute paths with a vault-relative path, a project alias, or a repo role resolved via locate; record source evidence in the single-line source: frontmatter field.`);
+  }
   if (usage && !USAGE_SOURCES.includes(usage.source)) throw new Error('Invalid write source.');
   const note = await saveMarkdown(config, relative, content, expectedRevision, {agent: true, workspaceIcon});
   if (usage) await recordWrite(config, note.path, usage.source);
@@ -832,6 +838,17 @@ async function main() {
     case 'catalog': result=await catalog(config); break;
     case 'search': result=await search(config,flags.query || '',{cwd:flags.cwd,limit:flags.limit === undefined ? 12 : Number(flags.limit),mode:flags.mode || 'hybrid',usage:{source}}); break;
     case 'locate': result=await locateProjects(config,{project:flags.project,query:flags.query,role:flags.role,cwd:flags.cwd}); break;
+    case 'archive-export': { const {exportVaultArchive} = await import('./vault-archive.mjs'); if (!flags.output) throw new Error('archive-export requires --output.'); result=await exportVaultArchive(config,flags.output); break; }
+    case 'archive-import': {
+      const {previewVaultArchive, importVaultArchive} = await import('./vault-archive.mjs');
+      if (!flags.archive) throw new Error('archive-import requires --archive.');
+      if (flags.apply === 'true') {
+        if (flags['ai-resolve'] !== 'true') throw new Error('archive-import --apply true requires --ai-resolve true.');
+        if (!flags['archive-sha256']) throw new Error('archive-import --apply true requires --archive-sha256 from the preview.');
+        result=await importVaultArchive(config, flags.archive, {resolveConflicts: true, expectedArchiveSha256: flags['archive-sha256'], provider: flags.provider, model: flags.model});
+      } else result=await previewVaultArchive(config,flags.archive);
+      break;
+    }
     case 'embeddings': result=await embeddingStatus(config); break;
     case 'index-embeddings': result=await refreshEmbeddings(config); if (!['ready', 'sleeping'].includes(result.state)) process.exitCode=1; break;
     case 'read': result=await readNote(config,flags.path,{source}); break;
@@ -853,7 +870,7 @@ async function main() {
     }
     case 'backup': result=await backup(config); break;
     case 'restore': if(!flags.snapshot || !flags.target) throw new Error('restore requires --snapshot and --target.'); result=await restore(config,flags.snapshot,flags.target); break;
-    default: throw new Error('Commands: policy, catalog, search, read, write, knowledge, capture, locate, embeddings, index-embeddings, workspace-icons, optimizer-status, optimize, backup, restore.');
+    default: throw new Error('Commands: policy, catalog, search, read, write, knowledge, capture, locate, archive-export, archive-import, embeddings, index-embeddings, workspace-icons, optimizer-status, optimize, backup, restore.');
   }
   console.log(JSON.stringify(result,null,2));
 }

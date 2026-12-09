@@ -8,7 +8,7 @@ import CleanupAnalysis from './CleanupAnalysis.jsx';
 import MemoryOptimizer from './MemoryOptimizer.jsx';
 import './Cleanup.css';
 
-const categories = [['all', 'All'], ['duplicate', 'Duplicates'], ['merge', 'Merge suggestions'], ['empty', 'Empty'], ['stale', 'Stale']];
+const categories = [['all', 'All'], ['duplicate', 'Duplicates'], ['merge', 'Merge suggestions'], ['empty', 'Empty'], ['stale', 'Stale'], ['absolute-path', 'Portable paths']];
 const noteUrl = path => '/?note=' + encodeURIComponent(path);
 const scanCache = new Map();
 
@@ -191,6 +191,7 @@ export default function Cleanup({ groups, vaultId, onCatalogChanged, onOpenSplit
           <div className="cleanup-card-heading"><span className="cleanup-tag">{item.category === 'merge' ? item.evidence?.methods?.includes('semantic') ? item.evidence.methods.includes('lexical') ? 'Semantic + lexical' : 'Semantic overlap' : 'Lexical overlap' : categories.find(([key]) => key === item.category)?.[1]}</span><p>{item.reason}</p></div>
           <p className="cleanup-recommendation">Review guidance: {item.recommendation}</p>
           {item.evidence?.terms?.length > 0 && <p className="cleanup-meta">Measured lexical evidence — shared content terms: {item.evidence.terms.join(', ')}</p>}
+          {item.category === 'absolute-path' && item.evidence?.paths?.length > 0 && <div className="cleanup-evidence"><strong>Machine-specific paths</strong><ul>{item.evidence.paths.map((value, index) => <li key={`${value}-${index}`}><code>{value}</code>{Number.isInteger(item.evidence.lines?.[index]) ? ` · line ${item.evidence.lines[index]}` : ''}</li>)}</ul></div>}
           {Number.isFinite(item.evidence?.semanticSimilarity) && <p className="cleanup-meta">Measured embedding cosine: {item.evidence.semanticSimilarity.toFixed(3)} — cosine measures the angle between embedding vectors, not probability, agreement, or merge safety. The model generates embeddings, not merge reasoning.</p>}
           {item.evidence?.passages?.length > 0 && <div className="cleanup-evidence"><strong>Best-matching passages</strong>{item.evidence.passages.map((passage, index) => <blockquote key={index}><span>{passage.path}{passage.heading ? ` · ${passage.heading}` : ''}</span><p>{passage.excerpt}</p></blockquote>)}</div>}
           <div className="cleanup-notes">{item.notes.map(note => <div className="cleanup-note" key={note.path}>
@@ -210,7 +211,7 @@ export default function Cleanup({ groups, vaultId, onCatalogChanged, onOpenSplit
         const nextItems = prev.items
           .map(item => ({ ...item, notes: item.notes.filter(n => n.path !== deletedPath) }))
           .filter(item => ((item.category === 'merge' || item.category === 'duplicate') ? item.notes.length >= 2 : item.notes.length >= 1));
-        const nextCounts = nextItems.reduce((acc, it) => { acc[it.category] = (acc[it.category] || 0) + 1; return acc; }, { duplicate: 0, merge: 0, empty: 0, stale: 0 });
+        const nextCounts = nextItems.reduce((acc, it) => { acc[it.category] = (acc[it.category] || 0) + 1; return acc; }, { duplicate: 0, merge: 0, empty: 0, stale: 0, 'absolute-path': 0 });
         const next = { ...prev, items: nextItems, counts: nextCounts };
         scanCache.set(`${vaultId || ''}:${workspace}`, next);
         return next;

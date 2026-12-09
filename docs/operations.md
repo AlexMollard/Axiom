@@ -79,6 +79,20 @@ axiom-memory restore --snapshot "C:/private/axiom/backups/snapshots/SNAPSHOT-ID"
 
 The restore verifies snapshot checksums and writes the vault to the new target, never over the live vault. It returns captured workspace settings rather than applying them to the live configuration; review them when recovering. Snapshots are local only, not off-machine disaster recovery. Arrange independent off-machine copies and periodically verify a restore. Manage retention manually.
 
+### Portable vault archives
+
+A portable `.axiom.zip` contains canonical vault files and attachments plus portable workspace names, groups and pins. It excludes Trash, revision history, usage/caches and machine-specific project roots or private configuration. The archive is compressed and checksummed, but not encrypted; treat the file like the vault.
+
+Export and preview from the desktop **Backups & recovery** page or with the CLI:
+
+```powershell
+axiom-memory archive-export --output "D:/Transfer/axiom-vault.axiom.zip"
+axiom-memory archive-import --archive "D:/Transfer/axiom-vault.axiom.zip"
+axiom-memory archive-import --archive "D:/Transfer/axiom-vault.axiom.zip" --apply true --ai-resolve true --archive-sha256 "<preview archiveSha256>"
+```
+
+Preview reports missing, identical and conflicting paths without writing. Applying the import is an explicit authorization for the configured Axiom model to merge Markdown conflicts, including owner notes. A recovery snapshot is required before live writes, checksums and vault state are rechecked, and any model, corruption, path or write failure aborts without partial changes. Non-Markdown conflicts are kept under a new `.imported-<archive-id>` filename; they are never overwritten automatically.
+
 ### Per-note history
 
 The reader's Revision history uses the existing pre-write archives under `backupDir/history`, rather than a second canonical store. Restore requires the current revision, preserves its bytes first, and rejects the review ledger and workspace icon registry. It does not approve notes, but restoring the exact bytes of a previously approved revision can restore that revision's existing review status. External edits may never have entered this history.

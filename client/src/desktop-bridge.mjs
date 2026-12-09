@@ -108,6 +108,14 @@ export async function saveFileNative(defaultName, content) {
   return invokeDesktop('desktop_save_file', { defaultName, content });
 }
 
+export async function chooseArchiveExportPath() {
+  return invokeDesktop('desktop_choose_archive_export');
+}
+
+export async function chooseArchiveImportPath() {
+  return invokeDesktop('desktop_choose_archive_import');
+}
+
 export async function openInObsidian(notePath, vaultName) {
   if (isDesktop()) {
     return invokeDesktop('desktop_open_in_obsidian', { notePath });

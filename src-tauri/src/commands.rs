@@ -175,6 +175,41 @@ pub async fn desktop_save_file(
 }
 
 #[tauri::command]
+pub async fn desktop_choose_archive_export(app: AppHandle) -> Result<SaveFileResult, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name("axiom-vault.axiom.zip")
+        .add_filter("Axiom archives", &["zip"])
+        .save_file(move |file_path| {
+            let _ = tx.send(file_path);
+        });
+    let chosen = rx.await.map_err(|_| "Save dialog cancelled.".to_string())?;
+    let Some(file_path) = chosen else {
+        return Ok(SaveFileResult { saved: false, path: None });
+    };
+    let path = file_path.into_path().map_err(|e| format!("Unsupported archive target: {e}"))?;
+    Ok(SaveFileResult { saved: true, path: Some(path.to_string_lossy().into_owned()) })
+}
+
+#[tauri::command]
+pub async fn desktop_choose_archive_import(app: AppHandle) -> Result<SaveFileResult, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Axiom archives", &["zip"])
+        .pick_file(move |file_path| {
+            let _ = tx.send(file_path);
+        });
+    let chosen = rx.await.map_err(|_| "Open dialog cancelled.".to_string())?;
+    let Some(file_path) = chosen else {
+        return Ok(SaveFileResult { saved: false, path: None });
+    };
+    let path = file_path.into_path().map_err(|e| format!("Unsupported archive source: {e}"))?;
+    Ok(SaveFileResult { saved: true, path: Some(path.to_string_lossy().into_owned()) })
+}
+
+#[tauri::command]
 pub fn desktop_open_in_obsidian(
     state: State<'_, AppRuntime>,
     note_path: String,

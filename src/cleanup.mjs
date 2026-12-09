@@ -5,6 +5,7 @@ import {getNoteUsage} from './note-usage.mjs';
 import {resolveNote} from './note-links.mjs';
 import {queryWords} from './search-index.mjs';
 import {semanticPairs} from './embeddings.mjs';
+import {findPortablePathIssues} from './portable-paths.mjs';
 
 const scanInternals = Symbol('cleanup scan internals');
 
@@ -67,7 +68,7 @@ export async function getCleanup(config, workspace, renderMarkdown, {semantic = 
   }
   const selected = notes.filter(note => workspace == null || (workspace === '__unmapped' ? !['global', 'personal'].includes(note.project) && !configured.has(note.project) : note.project === workspace));
   const summaries = new Map(selected.map(note => { const {content, ...summary} = note; return [note.path, {...summary, cleanupBlockedReason: blocked(note)}]; }));
-  const items = [], counts = {duplicate: 0, merge: 0, empty: 0, stale: 0};
+  const items = [], counts = {duplicate: 0, merge: 0, empty: 0, stale: 0, 'absolute-path': 0};
   function add(category, reason, recommendation, group, details) {
     const result = group.map(note => summaries.get(note.path));
     items.push({id: idOf(category, result), category, reason, recommendation, notes: result, ...details}); counts[category]++;
@@ -85,6 +86,8 @@ export async function getCleanup(config, workspace, renderMarkdown, {semantic = 
       }
     }
     if (usageByPath.get(note.path)?.status === 'stale-candidate') add('stale', 'The usage tracker identifies this note as a stale candidate.', 'Inspect its history and contents before deciding whether to remove it.', [note]);
+    const absolutePaths = findPortablePathIssues(note.content);
+    if (absolutePaths.length) add('absolute-path', 'Machine-specific absolute path(s) in note content.', 'Review only: replace with vault-relative paths, project aliases, or repo roles from locate. Owner notes need an owner edit; this suggestion never authorizes automatic mutation.', [note], {reviewOnly: true, evidence: {paths: absolutePaths.map(issue => issue.path), lines: absolutePaths.map(issue => issue.line)}});
   }
   for (const group of groups.values()) if (group.length > 1) add('duplicate', 'Identical normalized Markdown bodies in the same project.', 'Inspect each note and its metadata before choosing any removal.', group);
   const comparedPaths = new Set(), scopes = [], frequencies = new Map();

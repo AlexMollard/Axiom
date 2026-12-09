@@ -208,3 +208,21 @@ test('shared extract provenance and link destinations do not manufacture merge h
   const result = await getCleanup(config, null, renderMarkdown);
   assert.deepEqual(result.items.filter(item => item.category === 'merge'), []);
 });
+
+test('absolute paths are review-only cleanup evidence and owner candidates stay owner-blocked', async t => {
+  const {config, note} = await fixture(t);
+  await note(alpha + 'paths.md', '# Paths\nRepro at C:\\work\\alpha plus /tmp/build.\n');
+  await note('Owner/absolute.md', '# Owner\nData lives in D:/data/vault.\n');
+  const result = await getCleanup(config, null, renderMarkdown);
+  assert.equal(result.counts['absolute-path'], 2);
+  const items = result.items.filter(item => item.category === 'absolute-path');
+  assert.deepEqual(items.map(item => item.notes[0].path).sort(), ['Owner/absolute.md', alpha + 'paths.md'].sort());
+  const agent = items.find(item => item.notes[0].path === alpha + 'paths.md');
+  assert.equal(agent.reviewOnly, true);
+  assert.deepEqual(agent.evidence, {paths: ['C:\\work\\alpha', '/tmp/build'], lines: [2, 2]});
+  assert.equal(agent.notes[0].cleanupBlockedReason, null);
+  const owner = items.find(item => item.notes[0].path === 'Owner/absolute.md');
+  assert.equal(owner.reviewOnly, true);
+  assert.equal(owner.notes[0].cleanupBlockedReason, 'Owner-controlled note.');
+  assert.equal((await getCleanup(config, 'beta', renderMarkdown)).counts['absolute-path'], 0);
+});

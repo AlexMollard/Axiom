@@ -18,6 +18,7 @@ import {getReviewDiff} from './review-history.mjs';
 import {getWorkspaceOverview, getMemoryHealth, getNoteKnowledge, getCaptureSuggestions} from './knowledge.mjs';
 import {getHarnessStatus} from './harness-status.mjs';
 import {getRecoveryStatus, createRecoverySnapshot, checkRecoverySnapshot} from './recovery.mjs';
+import {exportVaultArchive, previewVaultArchive, importVaultArchive} from './vault-archive.mjs';
 import {inventoryUsage, getNoteUsage, getActivity, getHeat} from './note-usage.mjs';
 import {embeddingStatus} from './embeddings.mjs';
 import {getNoteHistory, getNoteHistoryRevision, restoreNoteHistoryFromEditor} from './note-history.mjs';
@@ -193,6 +194,7 @@ export function createServer(config, configId = null) {
       const reviewBatch = req.method === 'PUT' && url.pathname === '/api/note-reviews/batch';
       const management = (req.method === 'PUT' && url.pathname === '/api/workspace') || (req.method === 'DELETE' && ['/api/note', '/api/workspace'].includes(url.pathname)) || (req.method === 'POST' && url.pathname === '/api/trash/restore');
       const recovery = req.method === 'POST' && ['/api/recovery/backup', '/api/recovery/check'].includes(url.pathname);
+      const archive = req.method === 'POST' && ['/api/archive/export', '/api/archive/import/preview', '/api/archive/import/apply'].includes(url.pathname);
       const historyRestore = req.method === 'POST' && url.pathname === '/api/note-history/restore';
       const capturePreview = req.method === 'POST' && url.pathname === '/api/capture-suggestions';
       const semanticReindex = req.method === 'POST' && url.pathname === '/api/embeddings/reindex';
@@ -201,8 +203,8 @@ export function createServer(config, configId = null) {
       const optimizerRun = req.method === 'POST' && url.pathname === '/api/optimizer/run';
       const optimizerCancel = req.method === 'POST' && url.pathname === '/api/optimizer/cancel';
       const shutdown = req.method === 'POST' && url.pathname === '/api/shutdown';
-      if (!read && !save && !preview && !review && !reviewBatch && !management && !recovery && !historyRestore && !capturePreview && !semanticReindex && !semanticCleanup && !optimizerSettingsPut && !optimizerRun && !optimizerCancel && !shutdown) { res.setHeader('Allow', 'GET, HEAD, PUT, POST, DELETE'); return json(405, { error: 'Method not allowed' }); }
-      if (save || preview || review || reviewBatch || management || recovery || historyRestore || capturePreview || semanticReindex || semanticCleanup || optimizerSettingsPut || optimizerRun || optimizerCancel || shutdown) {
+      if (!read && !save && !preview && !review && !reviewBatch && !management && !recovery && !archive && !historyRestore && !capturePreview && !semanticReindex && !semanticCleanup && !optimizerSettingsPut && !optimizerRun && !optimizerCancel && !shutdown) { res.setHeader('Allow', 'GET, HEAD, PUT, POST, DELETE'); return json(405, { error: 'Method not allowed' }); }
+      if (save || preview || review || reviewBatch || management || recovery || archive || historyRestore || capturePreview || semanticReindex || semanticCleanup || optimizerSettingsPut || optimizerRun || optimizerCancel || shutdown) {
         if (req.headers.origin !== `http://${host.toLowerCase()}` || req.headers['sec-fetch-site'] === 'cross-site') return json(403, { error: 'Editor requests must originate from this site.' });
         const token = req.headers['x-shared-brain-csrf'];
         if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || !timingSafeEqual(Buffer.from(token, 'hex'), csrf)) return json(403, { error: 'Editor session is missing or expired. Reload the editor session; your draft has not been saved.' });
@@ -242,6 +244,23 @@ export function createServer(config, configId = null) {
         if (historyRestore) {
           const note = await restoreNoteHistoryFromEditor(config, body.path, body.id, body.expectedRevision);
           return json(200, {note, html: renderMarkdown(note.content, note.path, await catalog(config))});
+        }
+        if (archive) {
+          const target = url.pathname === '/api/archive/export' ? body.outputPath : body.archivePath;
+          if (typeof target !== 'string' || !path.isAbsolute(target)) return json(400, {error: 'Provide an absolute archive path.'});
+          if (!/\.zip$/i.test(target)) return json(400, {error: 'Axiom archives must use the .zip extension.'});
+          const resolved = path.resolve(target);
+          if (url.pathname === '/api/archive/export') {
+            const vaultRelative = path.relative(path.resolve(config.vault), resolved);
+            if (vaultRelative === '' || (!vaultRelative.startsWith('..' + path.sep) && vaultRelative !== '..' && !path.isAbsolute(vaultRelative))) return json(400, {error: 'Export the archive outside the live vault.'});
+            return json(200, await exportVaultArchive(config, resolved));
+          }
+          if (url.pathname === '/api/archive/import/preview') return json(200, await previewVaultArchive(config, resolved));
+          const controller = new AbortController();
+          res.once('close', () => controller.abort());
+          if (body.aiResolve !== true) return json(400, {error: 'Import must explicitly authorize AI conflict resolution.'});
+          if (typeof body.archiveSha256 !== 'string') return json(400, {error: 'Apply requires the checksum from the latest import preview.'});
+          return json(200, await importVaultArchive(config, resolved, {resolveConflicts: true, expectedArchiveSha256: body.archiveSha256, provider: body.provider, model: body.model, signal: controller.signal}));
         }
         if (recovery) return json(200, url.pathname === '/api/recovery/backup' ? await createRecoverySnapshot(config) : await checkRecoverySnapshot(config, body.snapshot));
         if (management) {

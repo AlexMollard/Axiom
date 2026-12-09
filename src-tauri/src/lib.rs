@@ -181,6 +181,8 @@ pub fn run() {
             commands::desktop_write_state,
             commands::desktop_delete_state,
             commands::desktop_save_file,
+            commands::desktop_choose_archive_export,
+            commands::desktop_choose_archive_import,
             commands::desktop_open_in_obsidian,
             commands::desktop_open_in_vscode,
             commands::desktop_reveal_in_explorer,
