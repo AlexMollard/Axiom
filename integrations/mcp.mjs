@@ -71,6 +71,7 @@ export function createMcpServer(config, {cwd = process.cwd()} = {}) {
 export function mcpCallerSource(name) {
   const value = typeof name === 'string' ? name.toLowerCase() : '';
   if (value.includes('copilot')) return 'copilot';
+  if (value.includes('hermes')) return 'hermes';
   if (value.includes('claude')) return 'claude';
   if (value === 'omp' || value.includes('openmemory') || value.includes('oh-my-pi')) return 'omp';
   return 'mcp';

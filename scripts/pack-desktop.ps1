@@ -86,7 +86,7 @@ try {
 
   $stageScripts = Join-Path $stageDir 'scripts'
   New-Item -ItemType Directory -Path $stageScripts -Force | Out-Null
-  foreach ($scriptName in @('start.ps1', 'setup-embeddings.mjs', 'install.mjs', 'desktop-installer.mjs', 'sync-copilot.mjs')) {
+  foreach ($scriptName in @('start.ps1', 'setup-embeddings.mjs', 'install.mjs', 'desktop-installer.mjs', 'sync-integrations.mjs')) {
     $srcScript = Join-Path $root "scripts\$scriptName"
     if (Test-Path -LiteralPath $srcScript -PathType Leaf) {
       Copy-Item -LiteralPath $srcScript -Destination (Join-Path $stageScripts $scriptName) -Force

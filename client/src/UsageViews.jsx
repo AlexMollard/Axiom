@@ -10,6 +10,7 @@ const date = value => value ? new Date(value).toLocaleString() : 'Not recorded';
 const sourceLabel = value => {
   if (value === 'copilot') return 'GitHub Copilot';
   if (value === 'claude') return 'Claude Code';
+  if (value === 'hermes') return 'Hermes Agent';
   if (value === 'omp') return 'omp';
   if (['cli', 'mcp'].includes(value)) return `${value.toUpperCase()} · unidentified caller`;
   return value || 'No recorded delivery';

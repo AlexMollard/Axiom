@@ -115,8 +115,7 @@ export function editCandidates(tool, args) {
   return found;
 }
 
-// PowerShell re-encodes native stdout through the console code page, so hook output stays ASCII.
-export const asciiJson = value => JSON.stringify(value).replace(/[\u007f-\uffff]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+export { asciiJson } from './hook-support.mjs';
 
 // Reports whether the Copilot home holds a complete, current Axiom installation for this checkout.
 export async function copilotInstallation({ home, env, root, node = process.execPath, configPath, platform = process.platform }) {

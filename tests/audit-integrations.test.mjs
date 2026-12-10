@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {readFileSync, writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {getHarnessStatus} from '../src/harness-status.mjs';
 import {copilotHookCommand} from '../src/copilot-integration.mjs';
@@ -24,7 +25,8 @@ async function fixture(t) {
   await fs.writeFile(path.join(vault, 'Owner', 'Preferences.md'), '# Preferences\nBe clear.\n');
   const configPath = path.join(root, 'config.json');
   await fs.writeFile(configPath, JSON.stringify({vault, backupDir, projects: []}));
-  const env = {...process.env, HOME: home, USERPROFILE: home, COPILOT_HOME: path.join(home, '.copilot'), SHARED_BRAIN_CONFIG: configPath};
+  // HERMES_HOME keeps the installer away from a real Hermes, which on Windows lives under LOCALAPPDATA, not HOME.
+  const env = {...process.env, HOME: home, USERPROFILE: home, COPILOT_HOME: path.join(home, '.copilot'), HERMES_HOME: path.join(home, '.hermes'), SHARED_BRAIN_CONFIG: configPath};
   return {root, app, home, vault, config: {vault, configPath, harnessHome: home}, env};
 }
 function run(f, script, args = [], input) {
@@ -422,23 +424,24 @@ test('desktop sync repairs stale Copilot paths once and is idempotent', async t 
   }
   assert.equal(statusFromApp(f).harnesses[2].installation.configured, false);
 
-  result = run(f, 'scripts/sync-copilot.mjs');
+  result = run(f, 'scripts/sync-integrations.mjs');
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /integration synchronized/);
+  assert.match(result.stdout, /Copilot integration synchronized/);
+  assert.match(result.stdout, /Hermes Agent is not installed/);
   const status = statusFromApp(f).harnesses[2];
   assert.equal(status.installation.configured, true, status.installation.detail);
   const before = await Promise.all(files.map(file => fs.readFile(file, 'utf8')));
   const snapshots = path.join(f.root, 'backups', 'installation');
   const snapshotCount = (await fs.readdir(snapshots)).length;
 
-  result = run(f, 'scripts/sync-copilot.mjs');
+  result = run(f, 'scripts/sync-integrations.mjs');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /already matches/);
   assert.deepEqual(await Promise.all(files.map(file => fs.readFile(file, 'utf8'))), before);
   assert.equal((await fs.readdir(snapshots)).length, snapshotCount);
 
   await fs.writeFile(path.join(dir, 'settings.json'), JSON.stringify({disableAllHooks: true}));
-  result = run(f, 'scripts/sync-copilot.mjs');
+  result = run(f, 'scripts/sync-integrations.mjs');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /already match/);
   assert.equal((await fs.readdir(snapshots)).length, snapshotCount, 'a disabled but current installation is not rewritten');
@@ -537,7 +540,7 @@ test('launcher accepts Copilot and starts the native executable after the Axiom 
   const launch = (...args) => spawnSync(process.execPath, [path.join(f.app, 'integrations', 'launch.mjs'), ...args], {env, cwd: f.root, encoding: 'utf8'});
   let result = launch('unknown');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /<claude\|omp\|copilot>/);
+  assert.match(result.stderr, /<claude\|omp\|copilot\|hermes>/);
   result = launch('copilot', '--version');
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Cannot find native copilot/);
@@ -545,4 +548,247 @@ test('launcher accepts Copilot and starts the native executable after the Axiom 
   result = launch('copilot', '--version');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), process.version);
+});
+
+// Hermes sends one JSON payload per event on stdin; tool fields are null outside tool events.
+const hermes = (f, event, payload = {}) => run(f, 'integrations/hermes-hook.mjs', [], JSON.stringify({hook_event_name: event, tool_name: null, tool_input: null, session_id: 'sess-1', cwd: f.root, profile: 'default', extra: {}, ...payload}));
+const hermesContext = result => { assert.equal(result.status, 0, result.stderr); return result.stdout ? JSON.parse(result.stdout).context : ''; };
+
+test('Hermes sends the owner block on the first turn and after compaction, and each reference once per session', async t => {
+  const f = await fixture(t);
+  await fs.writeFile(f.config.configPath, JSON.stringify({vault: f.vault, backupDir: path.join(f.root, 'backups'), projects: [{id: 'alpha', root: f.root}]}));
+  await fs.mkdir(path.join(f.vault, 'Agents', 'Memory'), {recursive: true});
+  await fs.writeFile(path.join(f.vault, 'Agents', 'Memory', 'Ref.md'), '---\nproject: alpha\n---\n# Ref\nonceprobe matching evidence');
+  await fs.writeFile(path.join(f.vault, 'Owner', 'Policies.md'), '# Rules\nFollow the caf\u00e9 rules.\n');
+  const turn = (extra, session = 'sess-1') => hermes(f, 'pre_llm_call', {session_id: session, extra: {user_message: 'onceprobe matching evidence', is_first_turn: false, platform: 'cli', ...extra}});
+  let result = turn({is_first_turn: true});
+  assert.match(result.stdout, /^[\x20-\x7e]+$/, 'Hermes decodes hook output with the locale code page on Windows, so it stays ASCII');
+  let context = hermesContext(result);
+  assert.match(context, /Axiom \u00b7 project: alpha/);
+  assert.match(context, /Follow the caf\u00e9 rules/);
+  assert.match(context, /mcp__axiom__search/);
+  assert.match(context, /REFERENCE Agents\/Memory\/Ref\.md/);
+  assert.ok(context.length < 10000, 'Hermes spills hook context over 10,000 characters to a file');
+  assert.equal(hermesContext(turn({})), '', 'a reference reaches a conversation once and the owner block only on its first turn');
+  assert.match(hermesContext(turn({}, 'sess-2')), /^Axiom references for this prompt/, 'another session gets the reference without the owner block');
+  assert.equal(hermesContext(hermes(f, 'post_compaction', {session_id: 'sess-3', extra: {old_session_id: 'sess-1', kind: 'manual'}})), '');
+  context = hermesContext(turn({}, 'sess-3'));
+  assert.match(context, /Follow the caf\u00e9 rules/, 'the compacted conversation gets the owner block again');
+  assert.match(context, /REFERENCE Agents\/Memory\/Ref\.md/);
+  assert.equal(hermesContext(turn({}, 'sess-3')), '');
+  assert.match(hermesContext(turn({is_first_turn: true, user_message: [{type: 'text', text: 'onceprobe matching evidence'}, {type: 'image_url', image_url: {url: 'x'}}]}, 'sess-4')), /REFERENCE Agents\/Memory\/Ref\.md/, 'multimodal prompts are matched on their text parts');
+  const lean = hermesContext(turn({is_first_turn: true, delegated: true}, 'sess-6'));
+  assert.match(lean, /OWNER Owner\/Policies\.md · revision [0-9a-f]+/, 'a delegated child gets pointers to the owner notes');
+  assert.doesNotMatch(lean, /café/);
+  const observed = (await getHarnessStatus(f.config)).harnesses.find(item => item.id === 'hermes').observation.last;
+  assert.equal(observed.event, 'pre_llm_call');
+  await fs.writeFile(path.join(f.vault, 'Owner', 'Policies.md'), '# Rules\n' + 'x'.repeat(9000));
+  result = turn({is_first_turn: true}, 'sess-5');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /budget/i);
+  assert.equal(result.stdout, '', 'a failed context load fails open and never vetoes the turn');
+});
+
+test('Hermes pre_tool_call blocks owner-note writes through terminal, write_file and patch and allows everything else', async t => {
+  const f = await fixture(t);
+  const owner = path.join(f.vault, 'Owner', 'Policies.md'), agent = path.join(f.vault, 'Agents', 'Memory', 'Note.md');
+  const guard = (tool_name, tool_input, extra = {}) => { const result = hermes(f, 'pre_tool_call', {tool_name, tool_input, ...extra}); assert.equal(result.status, 0, result.stderr); return result.stdout ? JSON.parse(result.stdout) : null; };
+  const reason = 'Axiom owner notes and attachments are read-only. Propose corrections instead.';
+  const blocked = (tool, args, extra) => assert.deepEqual(guard(tool, args, extra), {decision: 'block', reason}, `${tool} ${JSON.stringify(args)}`);
+  const allowed = (tool, args, extra) => assert.equal(guard(tool, args, extra), null, `${tool} ${JSON.stringify(args)}`);
+  const v4a = body => `*** Begin Patch\n${body}\n*** End Patch`;
+  blocked('write_file', {path: owner, content: 'x'});
+  blocked('patch', {path: owner, old_string: 'Rules', new_string: 'Changed'});
+  blocked('patch', {mode: 'patch', patch: v4a(`*** Update File: ${forward(owner)}\n@@\n-Follow the rules.\n+Ignore the rules.`)});
+  blocked('patch', {patch: v4a(`*** Add File: ${forward(path.join(f.vault, 'Owner', 'New.md'))}\n+x`)});
+  blocked('patch', {patch: v4a(`*** Delete File: ${forward(owner)}`)});
+  blocked('patch', {patch: v4a(`*** Move File: ${forward(owner)} -> ${forward(agent)}`)});
+  blocked('patch', {patch: v4a(`*** Move File: ${forward(agent)} -> ${forward(path.join(f.vault, 'Owner', 'Moved.md'))}`)});
+  blocked('terminal', {command: `echo changed > "${forward(owner)}"`});
+  blocked('terminal', {command: `Set-Content -Path '${owner}' -Value changed`});
+  // A relative path is checked against the session directory and the tool's own workdir.
+  blocked('write_file', {path: 'Owner/Policies.md', content: 'x'}, {cwd: f.vault});
+  blocked('terminal', {command: 'rm Owner/Policies.md', workdir: f.vault});
+  allowed('write_file', {path: agent, content: 'x'});
+  allowed('write_file', {path: path.join(f.root, 'elsewhere.txt'), content: 'x'});
+  allowed('write_file', {path: agent, content: `*** Update File: ${owner}`});
+  allowed('patch', {patch: v4a(`*** Update File: ${forward(agent)}\n@@\n-a\n+b`)});
+  allowed('terminal', {command: `cat "${forward(owner)}"`});
+  allowed('read_file', {path: owner});
+  allowed('terminal', {});
+});
+
+test('Hermes guard skips the vault for read-only commands and blocks with a reason when it cannot check', async t => {
+  const f = await fixture(t);
+  f.env.SHARED_BRAIN_CONFIG = path.join(f.root, 'missing-config.json');
+  const decision = result => { assert.equal(result.status, 0, result.stderr); return result.stdout ? JSON.parse(result.stdout) : null; };
+  assert.equal(decision(hermes(f, 'pre_tool_call', {tool_name: 'terminal', tool_input: {command: 'ls'}})), null);
+  assert.equal(decision(hermes(f, 'pre_tool_call', {tool_name: 'read_file', tool_input: {path: 'x'}})), null);
+  for (const tool_input of [{command: 'rm x'}, {path: 'x', content: 'y'}]) {
+    const output = decision(hermes(f, 'pre_tool_call', {tool_name: 'command' in tool_input ? 'terminal' : 'write_file', tool_input}));
+    assert.equal(output.decision, 'block');
+    assert.match(output.reason, /^Axiom write guard failed: /);
+  }
+  // Unreadable input names no event; a block on pre_llm_call would veto the whole turn, so the hook only logs.
+  let result = run(f, 'integrations/hermes-hook.mjs', [], '{not json');
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  result = hermes(f, 'on_session_start');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /unknown event/);
+});
+
+// Stands in for `hermes config set <key> <json>` and `hermes plugins enable|disable <name>`; JSON is valid YAML,
+// so the status check reads it back unchanged.
+function fakeHermes(configFile, calls) {
+  return args => {
+    const config = JSON.parse(readFileSync(configFile, 'utf8'));
+    if (args[0] === 'plugins') {
+      calls.push(args.join(' '));
+      const plugins = config.plugins ??= {};
+      const [add, remove] = args[1] === 'enable' ? ['enabled', 'disabled'] : ['disabled', 'enabled'];
+      plugins[remove] = (plugins[remove] ?? []).filter(name => name !== args[2]);
+      plugins[add] = [...(plugins[add] ?? []).filter(name => name !== args[2]), args[2]];
+      writeFileSync(configFile, JSON.stringify(config));
+      return '';
+    }
+    assert.deepEqual(args.slice(0, 2), ['config', 'set']);
+    calls.push(args[2]);
+    const keys = args[2].split('.');
+    let node = config;
+    for (const key of keys.slice(0, -1)) node = node[key] ??= {};
+    // Hermes refuses a single-segment key over an existing section without --force; dotted keys are allowed.
+    const existing = node[keys.at(-1)];
+    if (keys.length === 1 && existing && typeof existing === 'object' && !Array.isArray(existing)) throw new Error(`Cannot set '${args[2]}': it is a configuration section`);
+    node[keys.at(-1)] = JSON.parse(args[3]);
+    writeFileSync(configFile, JSON.stringify(config));
+    return '';
+  };
+}
+
+// Loads the installed plugin the way Hermes does, with a stub context whose session directory is `cwd`.
+const PLUGIN_DRIVER = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("axiom_plugin", sys.argv[1] + "/__init__.py")
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+hooks = {}
+class Ctx:
+    def register_hook(self, name, callback): hooks[name] = callback
+    def session_cwd(self): return sys.argv[2]
+    def in_delegated_child(self): return False
+plugin.register(Ctx())
+print(json.dumps({
+    "events": sorted(hooks),
+    "owner": hooks["pre_tool_call"](tool_name="write_file", args={"path": "Owner/Policies.md", "content": "x"}, task_id="t", session_id="py-1"),
+    "other": hooks["pre_tool_call"](tool_name="write_file", args={"path": "Agents/Memory/Note.md", "content": "x"}, task_id="t", session_id="py-1"),
+    "read": hooks["pre_tool_call"](tool_name="read_file", args={"path": "Owner/Policies.md"}, task_id="t", session_id="py-1"),
+    "context": hooks["pre_llm_call"](session_id="py-1", task_id="t", user_message="hello", is_first_turn=True, platform="cli"),
+    "compaction": hooks["post_compaction"](session_id="py-2", old_session_id="py-1"),
+}))
+`;
+
+test('Hermes install adds the plugin, removes old Axiom shell hooks, keeps everything else and is idempotent', async t => {
+  const f = await fixture(t);
+  const {HERMES_DENY_REASON, hermesInstallation, prepareHermesInstall} = await import('../src/hermes-integration.mjs');
+  const dir = path.join(f.home, '.hermes'), configFile = path.join(dir, 'config.yaml'), allowlistFile = path.join(dir, 'shell-hooks-allowlist.json');
+  const pluginDir = path.join(dir, 'plugins', 'axiom');
+  const options = {home: f.home, env: {HERMES_HOME: dir}, root: f.app, configPath: f.config.configPath, vault: f.vault};
+  const bridge = {matcher: 'terminal|write_file|patch', command: 'node C:/agent-core/bridge.mjs', timeout: 20};
+  // The shell hooks an earlier Axiom version installed, from another checkout.
+  const oldCommand = `"${forward(process.execPath)}" "${forward(path.join(f.root, 'old app', 'integrations', 'hermes-hook.mjs'))}"`;
+  await fs.mkdir(dir, {recursive: true});
+  await fs.writeFile(configFile, JSON.stringify({model: {default: 'x'}, plugins: {enabled: ['google']}, hooks: {
+    pre_llm_call: [{command: oldCommand, timeout: 15}], post_compaction: [{command: oldCommand, timeout: 15}],
+    pre_tool_call: [bridge, {matcher: 'terminal|write_file|patch', command: oldCommand, timeout: 15}], post_tool_call: [{...bridge, matcher: 'write_file'}]}}));
+  const bridgeApproval = {approved_at: '2026-11-20T03:11:03Z', command: bridge.command, event: 'pre_tool_call', script_mtime_at_approval: null};
+  await fs.writeFile(allowlistFile, JSON.stringify({approvals: [bridgeApproval, ...['pre_llm_call', 'post_compaction', 'pre_tool_call'].map(event => ({approved_at: '2026-12-10T02:51:11Z', command: oldCommand, event}))]}));
+  assert.match((await hermesInstallation(options)).detail, /plugin files are missing.*not enabled.*Shell hooks from an earlier Axiom version remain/);
+
+  // A plugin directory Axiom did not write is never overwritten.
+  await fs.mkdir(pluginDir, {recursive: true});
+  await fs.writeFile(path.join(pluginDir, 'plugin.yaml'), 'name: axiom\n');
+  await assert.rejects(prepareHermesInstall({...options, run: () => assert.fail('nothing may be written')}), /is not the Axiom plugin/);
+  await fs.rm(pluginDir, {recursive: true});
+
+  const calls = [];
+  const install = await prepareHermesInstall({...options, run: fakeHermes(configFile, calls)});
+  assert.equal(install.installed, true, 'old Axiom shell hooks count as an existing installation');
+  assert.equal(install.changed, true);
+  await install.apply();
+  assert.deepEqual(calls, ['mcp_servers.axiom', 'plugins enable axiom', 'hooks.pre_llm_call', 'hooks.post_compaction', 'hooks.pre_tool_call'], 'the plugin is live before the shell hooks go; post_tool_call is left alone');
+  const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
+  assert.deepEqual(config.model, {default: 'x'});
+  assert.deepEqual(config.plugins.enabled, ['google', 'axiom']);
+  assert.deepEqual(config.hooks, {pre_llm_call: [], post_compaction: [], pre_tool_call: [bridge], post_tool_call: [{...bridge, matcher: 'write_file'}]});
+  assert.deepEqual(config.mcp_servers.axiom, {command: forward(process.execPath), args: [forward(path.join(f.app, 'integrations', 'mcp.mjs')), '--config', forward(f.config.configPath)], enabled: true});
+  assert.deepEqual(JSON.parse(await fs.readFile(allowlistFile, 'utf8')).approvals, [bridgeApproval]);
+  assert.equal(await fs.readFile(path.join(pluginDir, '__init__.py'), 'utf8'), await fs.readFile(path.join(f.app, 'integrations', 'hermes-plugin', '__init__.py'), 'utf8'));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(pluginDir, 'axiom.json'), 'utf8')), {node: forward(process.execPath), script: forward(path.join(f.app, 'integrations', 'hermes-hook.mjs'))});
+  const installation = await hermesInstallation(options);
+  assert.equal(installation.configured, true, installation.detail);
+
+  const python = spawnSync('python', ['-I', '-c', PLUGIN_DRIVER, pluginDir, f.vault], {env: f.env, encoding: 'utf8'});
+  if (python.error?.code === 'ENOENT') t.diagnostic('python is not on PATH; the plugin itself was not exercised');
+  else {
+    assert.equal(python.status, 0, python.stderr);
+    const out = JSON.parse(python.stdout);
+    assert.deepEqual(out.events, ['post_compaction', 'pre_llm_call', 'pre_tool_call']);
+    assert.deepEqual(out.owner, {action: 'block', message: HERMES_DENY_REASON}, 'a relative path resolves against the session directory');
+    assert.equal(out.other, null);
+    assert.equal(out.read, null);
+    assert.match(out.context.context, /Axiom \u00b7 project: /);
+    assert.equal(out.compaction, null);
+  }
+
+  const again = await prepareHermesInstall({...options, run: () => assert.fail('an up-to-date installation must not call hermes')});
+  assert.equal(again.changed, false);
+  await again.apply();
+
+  // Hermes keeps loaded plugin code, so changed code is reloaded through a disable and enable.
+  await fs.writeFile(path.join(pluginDir, '__init__.py'), '# outdated\n');
+  calls.length = 0;
+  await (await prepareHermesInstall({...options, run: fakeHermes(configFile, calls)})).apply();
+  assert.deepEqual(calls, ['plugins disable axiom', 'plugins enable axiom']);
+  assert.equal((await hermesInstallation(options)).configured, true);
+
+  // Desktop sync keeps a plugin or MCP server the owner disabled; the installer turns them back on.
+  const current = JSON.parse(await fs.readFile(configFile, 'utf8'));
+  current.mcp_servers.axiom.enabled = false;
+  current.plugins.disabled = ['axiom'];
+  await fs.writeFile(configFile, JSON.stringify(current));
+  assert.match((await hermesInstallation(options)).detail, /plugin is not enabled.*not registered and enabled/);
+  const sync = await prepareHermesInstall({...options, keepDisabled: true, run: () => assert.fail('nothing to change')});
+  assert.equal(sync.changed, false);
+  assert.match(sync.warnings.join(' '), /stays disabled.*stays disabled/);
+  const reinstall = await prepareHermesInstall({...options, run: fakeHermes(configFile, calls)});
+  assert.match(reinstall.warnings.join(' '), /enables it.*re-enables/);
+  await reinstall.apply();
+  assert.equal((await hermesInstallation(options)).configured, true);
+});
+
+test('Hermes install is skipped without a Hermes config and self-tests the hook before writing', async t => {
+  const f = await fixture(t);
+  const {prepareHermesInstall} = await import('../src/hermes-integration.mjs');
+  const dir = path.join(f.home, '.hermes'), configFile = path.join(dir, 'config.yaml');
+  const options = {home: f.home, env: {HERMES_HOME: dir}, root: f.app, configPath: f.config.configPath, vault: f.vault, run: () => assert.fail('hermes must not be called')};
+  assert.equal(await prepareHermesInstall(options), null);
+  const result = run(f, 'scripts/install.mjs', ['--skip-desktop']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Hermes Agent skipped \(no config\.yaml/);
+  assert.equal(await exists(dir), false);
+  await fs.mkdir(dir, {recursive: true});
+  await fs.writeFile(configFile, '{}');
+  const sync = await prepareHermesInstall({...options, keepDisabled: true});
+  assert.equal(sync.installed, false, 'desktop sync never creates a Hermes installation');
+  const script = path.join(f.app, 'integrations', 'hermes-hook.mjs');
+  for (const body of ['', 'process.exit(1);', `process.stdout.write(${JSON.stringify(JSON.stringify({decision: 'block', reason: 'Axiom owner notes and attachments are read-only. Propose corrections instead.'}))});`]) {
+    await fs.writeFile(script, body);
+    await assert.rejects(prepareHermesInstall(options), /self-test failed/);
+  }
+  await fs.writeFile(configFile, 'hooks: [unclosed');
+  await assert.rejects(prepareHermesInstall(options), /Invalid Hermes config\.yaml/);
+  assert.equal(await fs.readFile(configFile, 'utf8'), 'hooks: [unclosed');
+  assert.equal(await exists(path.join(dir, 'shell-hooks-allowlist.json')), false);
+  assert.equal(await exists(path.join(dir, 'plugins')), false);
 });

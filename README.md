@@ -33,7 +33,7 @@ Axiom is a native Windows app that brings personal notes, project decisions and 
 | **Markdown, with a proper editor** | Write with live preview and recoverable local drafts, inspect prior versions, or open a note in Obsidian. The canonical notes stay ordinary files. |
 | **Connections you can explore** | Follow backlinks and workspace knowledge graphs. Pan, zoom, search and inspect a note's connections. |
 | **A review workflow for agent memory** | See new and changed findings, compare revisions, and review the exact content you checked. Later edits invalidate that approval. |
-| **Context across connected tools** | Use native Claude Code, GitHub Copilot CLI and omp integrations, the guarded MCP server for explicitly configured clients, or the CLI. |
+| **Context across connected tools** | Use native Claude Code, GitHub Copilot CLI, Hermes Agent and omp integrations, the guarded MCP server for explicitly configured clients, or the CLI. |
 | **Evidence, not imaginary certainty** | Inspect recorded memory deliveries and provenance, or [review cleanup candidates](docs/agent-memory.md#clean-up-notes) with source previews and approve/reject decisions. Eligible removals use recoverable Trash; quiet history alone never establishes disposability. |
 | **Find the useful passage** | Full-text ranking supports short technical terms and section links. Add [local GPU embeddings](docs/getting-started.md#optional-local-semantic-retrieval) for paraphrases, related notes and duplicate-capture suggestions, without changing note authority. |
 
@@ -57,7 +57,7 @@ This is one vault with clear responsibilities, not a second generated knowledge 
    ./scripts/start.ps1 -Register
    ```
 
-4. **[Connect your agents](docs/getting-started.md#optional-agent-integrations)** if you want native memory integration with Claude Code, GitHub Copilot CLI or omp. Bun and omp are only needed for the omp integration.
+4. **[Connect your agents](docs/getting-started.md#optional-agent-integrations)** if you want native memory integration with Claude Code, GitHub Copilot CLI, Hermes Agent or omp. Bun and omp are only needed for the omp integration.
 
 ### Build from source
 
@@ -72,7 +72,7 @@ The backend powers the desktop app, the `axiom-memory` CLI and the MCP server. I
 | Desktop shell | [Tauri 2](https://tauri.app) in Rust on WebView2, with `windows`/`windows-sys` for native Windows polish |
 | Interface | React 19 and Vite, CodeMirror 6, d3-force graphs, lucide icons |
 | Backend | Node.js 22 on loopback with built-in SQLite for search, usage and embeddings |
-| Agents | Claude Code and GitHub Copilot CLI hooks, an omp extension and an MCP server built on `@modelcontextprotocol/sdk` |
+| Agents | Claude Code and GitHub Copilot CLI hooks, a Hermes Agent plugin, an omp extension and an MCP server built on `@modelcontextprotocol/sdk` |
 | Packaging | Native [Velopack](https://velopack.io) installer, delta updates and GitHub Releases; Authenticode signing when configured |
 
 ## Documentation

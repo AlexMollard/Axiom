@@ -142,7 +142,7 @@ test('a running service and MCP server leave the install folder renamable and ex
 
 test('desktop package includes the integration installer and its local dependency', async () => {
   const script = await fs.readFile(new URL('../scripts/pack-desktop.ps1', import.meta.url), 'utf8');
-  for (const name of ['install.mjs', 'desktop-installer.mjs', 'sync-copilot.mjs']) {
+  for (const name of ['install.mjs', 'desktop-installer.mjs', 'sync-integrations.mjs']) {
     assert.match(script, new RegExp(`['"]${name.replaceAll('.', '\\.')}['"]`), `${name} is not staged`);
     await fs.access(new URL(`../scripts/${name}`, import.meta.url));
   }

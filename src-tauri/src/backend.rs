@@ -323,16 +323,14 @@ impl BackendManager {
         })
     }
 
-    pub fn sync_copilot_integration(&self) -> Result<(), String> {
+    pub fn sync_integrations(&self) -> Result<(), String> {
         let Some(app_root) = find_app_root() else {
-            return Err(
-                "Could not find Axiom installation for Copilot integration sync.".to_string(),
-            );
+            return Err("Could not find Axiom installation for integration sync.".to_string());
         };
-        let script = app_root.join("scripts").join("sync-copilot.mjs");
+        let script = app_root.join("scripts").join("sync-integrations.mjs");
         if !script.is_file() {
             return Err(format!(
-                "Copilot integration sync script is missing from {}.",
+                "Integration sync script is missing from {}.",
                 script.display()
             ));
         }
@@ -351,7 +349,7 @@ impl BackendManager {
         }
         let output = cmd
             .output()
-            .map_err(|error| format!("Failed to synchronize the Copilot integration: {error}"))?;
+            .map_err(|error| format!("Failed to synchronize the harness integrations: {error}"))?;
         if output.status.success() {
             return Ok(());
         }
@@ -363,9 +361,9 @@ impl BackendManager {
             stderr.trim()
         };
         Err(if detail.is_empty() {
-            format!("Copilot integration sync exited with {}", output.status)
+            format!("Integration sync exited with {}", output.status)
         } else {
-            format!("Copilot integration sync failed: {detail}")
+            format!("Integration sync failed: {detail}")
         })
     }
 

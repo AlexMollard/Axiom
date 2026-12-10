@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {loadConfig, policies} from '../src/memory.mjs';
 import {prepareCopilotInstall} from '../src/copilot-integration.mjs';
+import {hermesPaths, prepareHermesInstall} from '../src/hermes-integration.mjs';
 import {installDesktopApp} from './desktop-installer.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -77,6 +78,8 @@ for (const event of events) {
 }
 // Copilot is validated and self-tested before the first write so a bad target cannot leave a partial installation.
 const copilot = await prepareCopilotInstall({home: os.homedir(), env: process.env, root, node: process.execPath, configPath: config.configPath, vault: config.vault});
+// Hermes is validated and its hook self-tested here too; it is skipped when this user has no Hermes config.
+const hermes = await prepareHermesInstall({home: os.homedir(), env: process.env, root, node: process.execPath, configPath: config.configPath, vault: config.vault});
 async function replaceFile(file, content) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
@@ -87,7 +90,7 @@ async function replaceFile(file, content) {
 const snapshot = path.join(config.backupDir, 'installation', `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID()}`);
 await fs.mkdir(snapshot, {recursive: true});
 const saved = [];
-for (const [file, label] of [[settingsFile, 'claude-settings.json'], [extension, 'shared-brain.ts'], ...copilot.writes.map(item => [item.file, item.label])]) {
+for (const [file, label] of [[settingsFile, 'claude-settings.json'], [extension, 'shared-brain.ts'], ...copilot.writes.map(item => [item.file, item.label]), ...(hermes?.backups || []).map(item => [item.file, item.label])]) {
   const backup = path.join(snapshot, label);
   try { await fs.copyFile(file, backup); saved.push({file, backup}); }
   catch (error) { if (error.code !== 'ENOENT') throw error; saved.push({file, backup: null}); }
@@ -104,11 +107,16 @@ for (const item of copilot.writes) {
   await fs.mkdir(path.dirname(item.file), {recursive: true});
   await replaceFile(item.file, item.content);
 }
+// Hermes writes its own config.yaml through the hermes CLI; the plugin goes live before old Axiom shell hooks are removed.
+if (hermes) await hermes.apply();
 const desktop = await installDesktopApp({root, skipFlag: skipDesktop});
 await replaceFile(path.join(snapshot, 'installation-report.json'), JSON.stringify({created: new Date().toISOString(), snapshot, saved, desktop}, null, 2).replace(/\r?\n/g, '\r\n') + '\r\n');
 console.log(`Axiom integrations installed. Rollback copies: ${snapshot}`);
 console.log(`GitHub Copilot hooks, MCP server and instructions installed in ${copilot.paths.dir}`);
 for (const warning of copilot.warnings) console.warn(`Warning: ${warning}`);
+if (hermes) console.log(`Hermes Agent plugin and MCP server installed in ${hermes.paths.dir}`);
+else console.log(`Hermes Agent skipped (no config.yaml in ${hermesPaths().dir}).`);
+for (const warning of hermes?.warnings || []) console.warn(`Warning: ${warning}`);
 if (desktop.status === 'installed') {
   console.log(`Axiom desktop app installed (${desktop.source}) in ${desktop.installDir}`);
 } else if (desktop.status === 'unavailable') {

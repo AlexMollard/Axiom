@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { observeHarness, getHarnessStatus } from '../src/harness-status.mjs';
 import { copilotHooksFile, copilotInstructions, copilotMcpEntry } from '../src/copilot-integration.mjs';
+import { hermesMcpEntry, hermesPaths, hermesPluginFiles } from '../src/hermes-integration.mjs';
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-harness-'));
@@ -122,6 +123,34 @@ test('Copilot installation needs every hook, the exact guard matcher and this ch
   await status({ 'mcp-config.json': mcp, 'hooks/axiom.json': '{not json' }, false, /Configuration unavailable/);
 });
 
+test('Hermes installation needs the current plugin enabled, no old Axiom shell hooks and this checkout\'s MCP server', async t => {
+  const { config } = await fixture(t);
+  const repo = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+  // An embedded harness home ignores the ambient HERMES_HOME and LOCALAPPDATA.
+  const { configFile, pluginDir } = hermesPaths({ home: config.harnessHome, env: {} });
+  const mcp_servers = { axiom: hermesMcpEntry({ node: process.execPath, root: repo, configPath: config.configPath }) };
+  const plugins = { enabled: ['axiom'] };
+  await fs.mkdir(path.dirname(configFile), { recursive: true });
+  const state = async configText => {
+    await fs.writeFile(configFile, configText);
+    return (await getHarnessStatus(config)).harnesses.find(item => item.id === 'hermes').installation;
+  };
+  assert.match((await state(JSON.stringify({ plugins, mcp_servers }))).detail, /plugin files are missing or out of date: __init__\.py, plugin\.yaml, axiom\.json/);
+  await fs.mkdir(pluginDir, { recursive: true });
+  for (const file of await hermesPluginFiles({ root: repo })) await fs.writeFile(path.join(pluginDir, file.name), file.content);
+  assert.equal((await state(JSON.stringify({ plugins, mcp_servers }))).configured, true);
+  // Hermes writes YAML; the status page reads it without starting Hermes.
+  const yaml = `plugins:\n  enabled:\n    - google\n    - axiom\n  disabled: []\nhooks:\n  pre_tool_call: []\nmcp_servers:\n  axiom:\n    command: '${mcp_servers.axiom.command}'\n    args: [${mcp_servers.axiom.args.map(arg => `'${arg}'`).join(', ')}]\n    enabled: true\n`;
+  assert.equal((await state(yaml)).configured, true, yaml);
+  assert.match((await state(JSON.stringify({ plugins: { enabled: ['axiom'], disabled: ['axiom'] }, mcp_servers }))).detail, /plugin is not enabled/);
+  const oldHook = { command: `"${process.execPath}" "C:/old/integrations/hermes-hook.mjs"` };
+  assert.match((await state(JSON.stringify({ plugins, mcp_servers, hooks: { pre_llm_call: [oldHook], pre_tool_call: [{ command: 'node bridge.mjs' }] } }))).detail, /earlier Axiom version remain for pre_llm_call;/);
+  assert.match((await state(JSON.stringify({ plugins, mcp_servers: { axiom: { ...mcp_servers.axiom, enabled: false } } }))).detail, /MCP server/);
+  await fs.writeFile(path.join(pluginDir, 'axiom.json'), '{}');
+  assert.match((await state(JSON.stringify({ plugins, mcp_servers }))).detail, /out of date: axiom\.json/);
+  assert.match((await state('plugins: [unclosed')).detail, /Configuration unavailable/);
+});
+
 test('Copilot is reported with its own observed events and no qualification', async t => {
   const { root, config } = await fixture(t);
   await fs.writeFile(config.configPath, JSON.stringify({ vault: config.vault }));
@@ -135,7 +164,10 @@ test('Copilot is reported with its own observed events and no qualification', as
   assert.equal(await observeHarness(config, 'copilot', 'SessionStart'), false, 'event names are not shared with Claude Code');
   assert.equal(await observeHarness(config, 'claude', 'sessionStart'), false);
   const { harnesses } = await getHarnessStatus(config);
-  assert.deepEqual(harnesses.map(harness => harness.id), ['omp', 'claude', 'copilot']);
+  assert.deepEqual(harnesses.map(harness => harness.id), ['omp', 'claude', 'copilot', 'hermes']);
+  assert.equal(harnesses[3].name, 'Hermes Agent');
+  assert.equal(harnesses[3].qualification, null, 'first-note evidence was not produced by Hermes');
+  assert.match(harnesses[3].installation.detail, /not installed/);
   const copilot = harnesses[2];
   assert.equal(copilot.name, 'GitHub Copilot');
   assert.equal(copilot.qualification, null, 'first-note evidence was not produced by Copilot');

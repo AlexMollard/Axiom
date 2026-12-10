@@ -8,7 +8,10 @@ const MUTATION = /(?:^|[;&|\s])(rm|mv|cp|touch|tee|truncate|del|erase|move|copy|
 export const shellMutates = command => MUTATION.test(command);
 export const shellCandidates = command => (command.match(/"[^"]*"|'[^']*'|[^\s;&|<>]+/g) || []).map(token => token.replace(/^['"]|['"]$/g, ''));
 
-export const sessionId = value => typeof value === 'string' && /^[\w-]{1,128}$/.test(value) ? value : '';
+// Hook hosts may decode stdout through a console or locale code page (PowerShell, Python on Windows), so output stays ASCII.
+export const asciiJson = value => JSON.stringify(value).replace(/[\u007f-￿]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+export const sessionId =value => typeof value === 'string' && /^[\w-]{1,128}$/.test(value) ? value : '';
 
 // Per-session record of injected references, so a note reaches one conversation once.
 // Fails open: any state error means "nothing seen yet", never a blocked prompt.

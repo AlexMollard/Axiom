@@ -4,8 +4,8 @@ import { delimiter, join } from 'node:path';
 import { loadConfig, policies } from '../src/memory.mjs';
 
 const [program, ...args] = process.argv.slice(2);
-if (program !== 'claude' && program !== 'omp' && program !== 'copilot') {
-  console.error('Usage: node launch.mjs <claude|omp|copilot> [args...]');
+if (!['claude', 'omp', 'copilot', 'hermes'].includes(program)) {
+  console.error('Usage: node launch.mjs <claude|omp|copilot|hermes> [args...]');
   process.exit(1);
 }
 try {

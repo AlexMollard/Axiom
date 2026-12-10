@@ -24,13 +24,21 @@ A completed one-shot launch task normally shows **Ready** even while Node is hea
 
 Use the same selected configuration when managing its tasks. `-Unregister` removes the verified automatic-start and health tasks but does not terminate an already-running backend. Registration removes the default installation's matching old `Axiom` Run-key entry only after both tasks are verified. When migrating from an older launcher, stop the verified old process before starting the managed runtime. Never run an archived installation against a separate copy of current usage state.
 
-The integration installer saves an installation report and rollback copies under the configured backup directory's `installation` folder. Use those copies to restore the previous Claude settings, Copilot files and omp wrapper if rolling back, taking care not to overwrite unrelated changes made since installation. When moving the application, use the installer's `--previous-root` option as described in [getting started](getting-started.md#optional-agent-integrations).
+The integration installer saves an installation report and rollback copies under the configured backup directory's `installation` folder. Use those copies to restore the previous Claude settings, Copilot files, Hermes `config.yaml`, hook allowlist and plugin files, and omp wrapper if rolling back, taking care not to overwrite unrelated changes made since installation. When moving the application, use the installer's `--previous-root` option as described in [getting started](getting-started.md#optional-agent-integrations).
 
 ### GitHub Copilot integration
 
 The Copilot context hooks fail soft. If one cannot run, for example because the private configuration is unreadable or the owner policies exceed the context budget, the session starts without Axiom context and Copilot records the reason only in its debug log. The `preToolUse` write guard fails closed, because Copilot denies a tool call whenever a `preToolUse` hook fails. When Axiom cannot read its configuration, the guard denies the file edits and shell writes it cannot check, with a message saying why, until the installation is repaired. A removed checkout leaves the installed hook commands inert instead, so deleting the application never blocks Copilot's tools.
 
 To remove the integration by hand, delete `hooks/axiom.json` and `instructions/axiom.instructions.md` from the Copilot home (`~/.copilot` or `COPILOT_HOME`) and remove the `axiom` entry from `mcp-config.json`, or restore the previous copies from the installer's rollback folder. Copilot's `disableAllHooks` setting turns the hooks off without removing them.
+
+### Hermes Agent integration
+
+The plugin's context hooks fail soft. If the Node hook fails, the turn proceeds without Axiom context and the plugin logs a warning. The `pre_tool_call` guard blocks the call with a reason when the Node hook fails or takes longer than 15 seconds, for example when Axiom cannot read its configuration, until the installation is repaired. If the checkout or Node.js named in the plugin's `axiom.json` is gone, the plugin does nothing and allows every call, so deleting the application never blocks Hermes' tools. Hermes itself blocks a `pre_tool_call` whose plugin hook raises or exceeds `plugins.hook_callback_timeout` (30 seconds by default).
+
+Hermes keeps a plugin's code loaded. When an update changes the plugin code, the installer and the desktop app's startup repair disable and re-enable it, which reloads a running gateway's plugins. A change of checkout only rewrites `axiom.json`, which the plugin reads on every call.
+
+To remove the integration by hand, run `hermes plugins remove axiom` and `hermes mcp remove axiom`. Alternatively, restore the previous copies from the installer's rollback folder. Once both the plugin and the MCP server are gone, the desktop app's startup repair leaves Hermes alone.
 
 ## Private state and logs
 

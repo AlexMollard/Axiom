@@ -245,8 +245,8 @@ pub fn run() {
             let integration_handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let state = integration_handle.state::<AppRuntime>();
-                if let Err(err) = state.backend.sync_copilot_integration() {
-                    eprintln!("Copilot integration sync warning: {err}");
+                if let Err(err) = state.backend.sync_integrations() {
+                    eprintln!("Integration sync warning: {err}");
                 }
             });
 

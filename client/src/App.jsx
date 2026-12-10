@@ -107,7 +107,7 @@ function pinsFrom(html) {
 
 function NoteRow({ note, excerpt = false }) {
   const delivered = note.usage?.lastUsedAt && note.usage.lastUsedAt > note.updated ? note.usage.lastUsedAt : null;
-  const deliverySource = note.usage?.lastSource === 'copilot' ? 'GitHub Copilot' : note.usage?.lastSource === 'claude' ? 'Claude Code' : note.usage?.lastSource || 'MCP';
+  const deliverySource = note.usage?.lastSource === 'copilot' ? 'GitHub Copilot' : note.usage?.lastSource === 'claude' ? 'Claude Code' : note.usage?.lastSource === 'hermes' ? 'Hermes Agent' : note.usage?.lastSource || 'MCP';
   return <a className="note-row" href={noteUrl(note.path)}><span className="note-glyph"><FileText size={18} strokeWidth={1.7} aria-hidden="true" /></span><span className="note-row-main"><strong title={note.title}>{note.title}</strong><small>{excerpt && note.excerpt ? note.excerpt : note.path}</small></span><span className="note-row-meta"><span className="badge">{reviewLabel(note)}</span>{['archived', 'superseded'].includes((note.status || '').toLowerCase()) && <span className="badge">{note.status}</span>}<small title={delivered ? `${deliverySource} received this note at ${new Date(delivered).toLocaleString()}` : undefined}>{delivered ? `${time(delivered)} · ${deliverySource}` : time(note.updated)}</small></span><ArrowUpRight className="row-arrow" size={18} strokeWidth={1.7} aria-hidden="true" /></a>;
 }
 

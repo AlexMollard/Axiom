@@ -13,7 +13,7 @@ import { workspaceColor } from './workspace-colors.mjs';
 const DAY = 86400000;
 // One colour per usage source; every MCP client reports as `mcp`. Agent writes are logged with
 // their source; WRITE_COLOR is only for vault changes no agent logged (Obsidian, other editors).
-export const AGENT_COLORS = { claude: '#dd8f68', omp: '#6a9fd8', cli: '#97b18d', copilot: '#a992b3', mcp: '#c9a87c' };
+export const AGENT_COLORS = { claude: '#dd8f68', omp: '#6a9fd8', cli: '#97b18d', copilot: '#a992b3', hermes: '#7fb5ad', mcp: '#c9a87c' };
 const WRITE_COLOR = '#f0f0ef';
 // Live bursts: ms, how far the ring grows, and its starting opacity. Search results are softer, wider and slower.
 const PULSES = { read: [1400, 2.2, 1], context: [1400, 2.2, 1], write: [1400, 2.2, 1], excerpt: [2400, 3, 0.5] };

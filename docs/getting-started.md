@@ -37,7 +37,7 @@ Create the vault and its `Owner` directory. A human must write both `Owner/Polic
 
 ## Optional agent integrations
 
-If you only use the desktop app, skip the installer. To install the native Claude Code hooks, GitHub Copilot CLI files and omp extension wrapper, after creating the two owner files run:
+If you only use the desktop app, skip the installer. To install the native Claude Code hooks, GitHub Copilot CLI files, Hermes Agent plugin and omp extension wrapper, after creating the two owner files run:
 
 ```powershell
 node scripts/install.mjs
@@ -49,7 +49,7 @@ The installer preserves unrelated settings and saves rollback copies and an inst
 node scripts/install.mjs --previous-root "C:/absolute/old/app"
 ```
 
-Restart Claude Code, GitHub Copilot CLI and omp in fresh sessions so the integrations load. See [agent memory](agent-memory.md#integrations-and-the-cli) for supported harnesses, existing memory-store settings, ownership and usage workflows.
+Restart Claude Code, GitHub Copilot CLI, Hermes Agent and omp in fresh sessions so the integrations load. See [agent memory](agent-memory.md#integrations-and-the-cli) for supported harnesses, existing memory-store settings, ownership and usage workflows.
 
 ### GitHub Copilot CLI
 
@@ -66,6 +66,25 @@ Before it writes any file, the installer validates these targets, refuses to rep
 Start a new Copilot session after installing. The **Harnesses** page then shows whether the Copilot files are configured for this checkout and which Axiom hook Copilot last ran. `node integrations/launch.mjs copilot [args]` starts a native `copilot.exe` from `PATH` after checking that the private configuration and owner policies load. Copilot's own memory feature (`copilot memories`) is separate and unchanged.
 
 This was tested with Copilot CLI 1.0.115-7 on Windows. The Copilot cloud agent runs remotely and cannot reach a local vault, so it is not supported. VS Code Copilot Chat has not been tested; configure it as one of the [other MCP clients](#other-mcp-clients) if you want to try it. See [agent memory](agent-memory.md#github-copilot-cli) for what the hooks do and [operations](operations.md#github-copilot-integration) for failure behaviour and removal.
+
+### Hermes Agent
+
+The installer configures Hermes Agent when the Hermes home holds a `config.yaml`. The home is `HERMES_HOME` when set, otherwise `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` elsewhere. Without a `config.yaml` the installer skips Hermes. It changes `config.yaml` only through the `hermes` command, so the `hermes` executable must be on `PATH` or in the home's `bin` folder:
+
+| Change | Purpose |
+| --- | --- |
+| `plugins/axiom` in the Hermes home | A small Python plugin. Hermes runs sessions inside its gateway, so only a plugin can see a session's real working directory. Its hooks pass that directory to Axiom's Node hook. `axiom.json` beside it names this checkout's Node and hook script. |
+| `pre_llm_call` plugin hook | Sends the owner policies on a conversation's first turn and on the first turn after a compaction, and up to two matching excerpts on each turn. |
+| `post_compaction` plugin hook | Marks a compacted conversation so that its next turn receives the owner policies again. |
+| `pre_tool_call` plugin hook | Guards writes made with the `terminal`, `write_file` and `patch` tools. |
+| `plugins.enabled` | `hermes plugins enable axiom` turns the plugin on, and reloads the plugins of a running gateway. |
+| `mcp_servers.axiom` | Adds the `axiom` MCP server. |
+
+Your other plugins, hooks, approvals and MCP servers are kept. The installer refuses to overwrite a `plugins/axiom` folder it did not write. Shell hooks and approvals left by an earlier Axiom version are removed once the plugin is enabled. Before it writes anything, the installer runs the real hook as a self-test. It also copies `config.yaml`, the shell hook allowlist and the plugin files into the rollback folder. Each `hermes` call starts Hermes, so this step can take a minute. At startup, the desktop app repairs paths for an existing Hermes installation, for example after an update moves the checkout. It never adds the integration where it is absent, and it leaves an `axiom` plugin or MCP server you disabled turned off.
+
+Hermes gives every enabled plugin and MCP server to every platform it serves, including chat gateways such as Discord, Telegram or WeChat. Anyone who can message a gateway bot can therefore receive the owner policies, search the vault and write under `Agents/`. MCP servers can be limited per platform: the `no_mcp` sentinel in `platform_toolsets.<platform>` removes all of them, and listing server names there allows only those. Plugin hooks cannot be scoped per platform. Chat platforms run in the profile's terminal directory, usually your home folder, so they get global context, not a project's.
+
+Start a new Hermes session after installing. The **Harnesses** page then shows whether the plugin is current and enabled for this checkout and which Axiom hook Hermes last ran. `hermes plugins list` shows the plugin from Hermes' side. `node integrations/launch.mjs hermes [args]` starts a native `hermes` from `PATH` after checking that the private configuration and owner policies load. Hermes' built-in memory (`memory.memory_enabled`) is separate and unchanged. See [agent memory](agent-memory.md#hermes-agent) for what the hooks do and [operations](operations.md#hermes-agent-integration) for failure behaviour and removal.
 
 ### Other MCP clients
 
@@ -88,7 +107,7 @@ The official-SDK stdio server exposes policy, project location lookup, search, r
 
 Use your actual checkout, private configuration and project directory. Keep the host session's project and MCP `--cwd` aligned. Without `--cwd`, the server uses its launch working directory; some hosts do not launch it in the project root. `AXIOM_CONFIG` is also supported (as is the older `SHARED_BRAIN_CONFIG`). After linking the package, `axiom-memory-mcp` is the equivalent executable.
 
-Each stdio client starts a process; Axiom does not add a permanently running MCP daemon. Enable only the integrations you use. The native installer does not register MCP servers or edit other clients' settings, apart from the GitHub Copilot CLI entry described above. MCP makes tools available, not mandatory; retain native policy hooks where configured and validate a fresh session before disabling another memory system.
+Each stdio client starts a process; Axiom does not add a permanently running MCP daemon. Enable only the integrations you use. The native installer does not register MCP servers or edit other clients' settings, apart from the GitHub Copilot CLI and Hermes Agent entries described above. MCP makes tools available, not mandatory; retain native policy hooks where configured and validate a fresh session before disabling another memory system.
 
 ## Optional local semantic retrieval
 

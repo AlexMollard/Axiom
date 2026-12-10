@@ -6,7 +6,7 @@ import {createHash, randomUUID} from 'node:crypto';
 const DAY = 86400000;
 const constants = {retentionDays: 180, staleDays: 90, hotDays: 30, recentDays: 7};
 const EVENT_DAYS = 7, EVENT_CAP = 5000;
-export const USAGE_SOURCES = ['cli', 'omp', 'claude', 'copilot', 'mcp'];
+export const USAGE_SOURCES = ['cli', 'omp', 'claude', 'copilot', 'hermes', 'mcp'];
 const nowOf = options => new Date(options?.now ?? Date.now());
 const statePath = config => path.join(path.dirname(config.configPath || config.vault), '.state', `usage-${createHash('sha256').update(config.vault).digest('hex').slice(0, 16)}.sqlite`);
 const iso = date => date.toISOString();

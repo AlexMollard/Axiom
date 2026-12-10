@@ -74,6 +74,7 @@ test('MCP SDK tools preserve scope, revisions and ownership', async t => {
 test('MCP client metadata identifies known harnesses and preserves unknown fallback', () => {
   assert.equal(mcpCallerSource('GitHub Copilot CLI'), 'copilot');
   assert.equal(mcpCallerSource('github-copilot'), 'copilot');
+  assert.equal(mcpCallerSource('hermes-agent'), 'hermes');
   assert.equal(mcpCallerSource('Claude Code'), 'claude');
   assert.equal(mcpCallerSource('omp'), 'omp');
   assert.equal(mcpCallerSource('unknown-client'), 'mcp');

@@ -14,7 +14,7 @@ The vault consists of ordinary Markdown files, so a human can also work with not
 
 ## Integrations and the CLI
 
-Axiom provides native Claude Code hooks, GitHub Copilot CLI hooks and an omp extension. The installer preserves unrelated settings and leaves harness-native memory preferences unchanged. If Axiom should be the only memory store, disable competing memory only after validating a fresh integrated session. Axiom does not change another memory system's settings for you, so make that cutover yourself, or with your own tooling, only after Axiom installation succeeds. Other harnesses require explicit wiring to the CLI or integration contract. Neither instructions nor native hooks guarantee enforcement by every model or tool, and direct shell access can bypass them. See [security and operations](operations.md).
+Axiom provides native Claude Code hooks, GitHub Copilot CLI hooks, a Hermes Agent plugin and an omp extension. The installer preserves unrelated settings and leaves harness-native memory preferences unchanged. If Axiom should be the only memory store, disable competing memory only after validating a fresh integrated session. Axiom does not change another memory system's settings for you, so make that cutover yourself, or with your own tooling, only after Axiom installation succeeds. Other harnesses require explicit wiring to the CLI or integration contract. Neither instructions nor native hooks guarantee enforcement by every model or tool, and direct shell access can bypass them. See [security and operations](operations.md).
 
 The [integration contract](../integrations/instructions.md) is the detailed reference for agent behavior, source attribution, scoping and conflict handling. Search relevant memory before creating a note, cite source paths, and save durable findings under `Agents/`, not transient task details. Project findings belong under `Agents/Memory/Projects/<project-id>/`; global findings belong under `Agents/Memory/General/`. Search uses global memory and the project selected by the longest matching configured root.
 
@@ -68,6 +68,19 @@ In the desktop app, **Inspect knowledge** follows explicit `supersedes` and `con
 The Copilot hooks deliver the same context as the Claude Code hooks. A new session receives the owner policies for the working directory's project, and each prompt can add up to two matching excerpts from that project's notes, once per session. Sub-agents receive pointers to the owner notes instead of their text. The context is capped at 8 KiB; owner policies that do not fit are an error, not truncated. Each delivery is recorded as a `copilot` usage receipt. [Getting started](getting-started.md#github-copilot-cli) covers installation.
 
 The `preToolUse` guard inspects shell commands and the file-edit tools (`create`, `edit`, `apply_patch` and `str_replace_editor`), and denies a call that would write inside the vault outside `Agents/`. It reads tool arguments only, so it cannot see what a script or another process writes; it is a rule, not isolation. Agents save memory through the registered `axiom` MCP server, whose tools Copilot names `axiom-search`, `axiom-read`, `axiom-write` and so on.
+
+### Hermes Agent
+
+Axiom connects to Hermes through a small Python plugin. Hermes runs sessions inside its gateway, `hermes chat` included, and only an in-process plugin can see a session's real working directory. The plugin passes it to Axiom's Node hook: the directory of the session terminal's last `cd`, or before any command, the directory the session was opened in. A project's context therefore follows the folder you started `hermes` in. Chat platforms such as Discord run in the profile's terminal directory, usually your home folder, and get global context.
+
+Hermes has no hook that adds context at session start, so the plugin's `pre_llm_call` hook appends Axiom context to the user's message:
+- **First turn:** the owner policies for the project, plus up to two matching excerpts from that project's notes.
+- **Later turns:** only excerpts not delivered before in that conversation.
+- **After a compaction:** the next turn carries the owner policies again.
+
+Hermes keeps the appended text with the message, so later turns still see it. Delegated sub-agents get pointers to the owner notes instead of their text, as in other harnesses. The same 8 KiB cap applies. It keeps the context under Hermes' 10,000-character limit, beyond which Hermes moves hook output into a file. Each delivery is recorded as a `hermes` usage receipt. [Getting started](getting-started.md#hermes-agent) covers installation.
+
+The `pre_tool_call` guard inspects `terminal` commands and the `write_file` and `patch` tools. For `patch` that includes V4A patches: added, updated and deleted files, and both sides of a move. It blocks a call that would write inside the vault outside `Agents/`. A relative path is checked against the session's directory and the tool's `workdir`. It reads tool arguments only, so it cannot see what `execute_code`, a script or another process writes; it is a rule, not isolation. Agents save memory through the `axiom` MCP server, whose tools Hermes names `mcp__axiom__search`, `mcp__axiom__read`, `mcp__axiom__write` and so on.
 
 ## Search, drafts and note history
 

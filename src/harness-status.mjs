@@ -4,10 +4,11 @@ import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { COPILOT_CONTEXT_EVENTS, copilotInstallation } from './copilot-integration.mjs';
+import { HERMES_CONTEXT_EVENTS, hermesInstallation } from './hermes-integration.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const events = { omp: ['input', 'before_agent_start', 'before_subagent_spawn'], claude: ['SessionStart', 'UserPromptSubmit', 'SubagentStart'], copilot: [...COPILOT_CONTEXT_EVENTS] };
-const names = { omp: 'omp', claude: 'Claude Code', copilot: 'GitHub Copilot' };
+const events = { omp: ['input', 'before_agent_start', 'before_subagent_spawn'], claude: ['SessionStart', 'UserPromptSubmit', 'SubagentStart'], copilot: [...COPILOT_CONTEXT_EVENTS], hermes: [...HERMES_CONTEXT_EVENTS] };
+const names = { omp: 'omp', claude: 'Claude Code', copilot: 'GitHub Copilot', hermes: 'Hermes Agent' };
 const stateDirectory = config => path.join(path.dirname(config.configPath || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.config'), 'Axiom', 'config.json')), '.state');
 const journalDirectory = config => path.join(stateDirectory(config), `harness-observations-${createHash('sha256').update(path.resolve(config.vault)).digest('hex').slice(0, 16)}`);
 
@@ -43,6 +44,7 @@ async function configured(home, id, config) {
   try {
     // A test or embedded home must not be redirected by the ambient COPILOT_HOME.
     if (id === 'copilot') return await copilotInstallation({ home, env: config.harnessHome ? {} : process.env, root, node: process.execPath, configPath: config.configPath });
+    if (id === 'hermes') return await hermesInstallation({ home, env: config.harnessHome ? {} : process.env, root, node: process.execPath, configPath: config.configPath });
     if (id === 'omp') {
       const file = path.join(home, '.omp', 'agent', 'extensions', 'shared-brain.ts');
       const source = await fs.readFile(file, 'utf8');
@@ -68,8 +70,8 @@ async function configured(home, id, config) {
 
 async function qualification(config, id) {
   try {
-    // No Copilot qualification evidence exists; the first-note evidence below was not produced by Copilot.
-    if (id === 'copilot' || !config.configPath) return null;
+    // No Copilot or Hermes qualification evidence exists; the first-note evidence below was not produced by either.
+    if (id === 'copilot' || id === 'hermes' || !config.configPath) return null;
     const canonical = JSON.parse(await fs.readFile(config.configPath, 'utf8'));
     if (path.resolve(canonical.vault) !== path.resolve(config.vault)) return null;
     const sources = id === 'claude' ? ['claude-qualification/summary.json', 'first-note-evidence/summary.json'] : ['first-note-evidence/summary.json'];
