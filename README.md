@@ -2,9 +2,9 @@
 
 <h1 align="center">Axiom</h1>
 
-<p align="center"><strong>Your notes. Shared context. One Markdown vault.</strong></p>
+<p align="center"><strong>Your private Markdown vault. A live map of what your tools know.</strong></p>
 
-Axiom is a native Windows app that brings personal notes, project decisions and coding-agent memory into one place. Write and review in the desktop app, keep working in Obsidian, and give connected agents relevant context without handing them ownership of your notes.
+Axiom is a local-first Windows app for people who work across notes, projects and coding agents. It keeps your knowledge in ordinary Markdown files, then makes it searchable, reviewable, portable and visible without turning an agent into the owner of your vault.
 
 <p align="center"><a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a></p>
 
@@ -12,9 +12,13 @@ Axiom is a native Windows app that brings personal notes, project decisions and 
 
 [Download the latest release](https://github.com/AlexMollard/Axiom/releases/latest) · [Get started](docs/getting-started.md) · [Explore the docs](#documentation)
 
-![The Axiom desktop app: custom title bar with tabs, a sidebar of workspaces, the overview dashboard with recent agent findings, pinned notes and a review queue](docs/assets/overview.png)
+![A cinematic 3D view of the Axiom knowledge graph, with glowing note clusters and the live harness routes connecting them](docs/assets/cinematic-graph.png)
 
-*The actual desktop app, shown with a fictional demonstration vault. No personal or project data is pictured.*
+*Cinematic graph: notes become a navigable 3D map, while recent agent and tool activity appears as rings, beams and moving routes. This screenshot uses a fictional demonstration vault.*
+
+![The Axiom desktop app: custom title bar, workspace navigation, recent agent activity, pinned notes and a review queue](docs/assets/overview.png)
+
+*The desktop workspace: review what agents learned, open the evidence, and keep the Markdown files you already own. No personal or project data is pictured.*
 
 ## A native app, built to feel quick
 
@@ -25,17 +29,18 @@ Axiom is a native Windows app that brings personal notes, project decisions and 
 | **Stays current** | Installs per user and updates itself in place from GitHub Releases. |
 | **Calm by design** | A neutral charcoal interface with a single clay accent, Manrope and JetBrains Mono type, and the Keystone "A." mark across the app, taskbar and installer. |
 
-## Built around your knowledge
+## Built around how work actually moves
 
-| | What you can do |
+| | What Axiom gives you |
 | --- | --- |
-| **A workspace, not a file dump** | Organize projects into Work, Home and Personal groups with icons and pinned notes. Open the dashboard, search the vault or jump through the command palette. |
-| **Markdown, with a proper editor** | Write with live preview and recoverable local drafts, inspect prior versions, or open a note in Obsidian. The canonical notes stay ordinary files. |
-| **Connections you can explore** | Follow backlinks and workspace knowledge graphs. Pan, zoom, search and inspect a note's connections. |
-| **A review workflow for agent memory** | See new and changed findings, compare revisions, and review the exact content you checked. Later edits invalidate that approval. |
-| **Context across connected tools** | Use native Claude Code, GitHub Copilot CLI, Hermes Agent and omp integrations, the guarded MCP server for explicitly configured clients, or the CLI. |
-| **Evidence, not imaginary certainty** | Inspect recorded memory deliveries and provenance, or [review cleanup candidates](docs/agent-memory.md#clean-up-notes) with source previews and approve/reject decisions. Eligible removals use recoverable Trash; quiet history alone never establishes disposability. |
-| **Find the useful passage** | Full-text ranking supports short technical terms and section links. Add [local GPU embeddings](docs/getting-started.md#optional-local-semantic-retrieval) for paraphrases, related notes and duplicate-capture suggestions, without changing note authority. |
+| **A workspace, not a file dump** | Organize projects into Work, Home and Personal groups with icons and pinned notes. Search the whole vault, jump through the command palette, or open notes in tabs and split view. |
+| **A live map of your knowledge** | Explore 2D and 3D graphs, spotlight clusters, follow links, replay bursts of agent activity, and pop the cinematic view onto a second monitor. |
+| **Markdown with real editing tools** | Write with live preview and recoverable drafts, inspect prior versions, or open a note in Obsidian. The canonical notes remain ordinary files. |
+| **Agent memory with a review boundary** | See new and changed findings, compare exact revisions, and keep `Owner/`, `Home.md` and protected control notes human-owned. |
+| **Cleanup with recovery built in** | Scan duplicates, overlaps, empty notes, stale candidates and machine-specific paths. AI Optimize can tidy, move and merge agent memories behind a recovery snapshot; eligible removals go to recoverable Trash. |
+| **Context across connected tools** | Connect Claude Code, GitHub Copilot CLI, Hermes Agent, omp, the guarded MCP server, or the CLI. Structured locations, aliases and roles let a harness resolve the client, server or tool repository without asking again. |
+| **Markdown that can travel** | Export a compressed, checksummed archive for USB or network transfer, preview conflicts, merge Markdown with AI and keep both sides of binary conflicts. Private runtime state and machine-specific project roots stay out. |
+| **Evidence in the workflow** | Search with section-level passage evidence, inspect source and review history, and see where agent memories were delivered. Add optional local GPU embeddings for paraphrase and overlap discovery. |
 
 ## You own the rules
 
