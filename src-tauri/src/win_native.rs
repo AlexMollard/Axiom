@@ -570,6 +570,44 @@ pub fn attach_webview_crash_recovery(window: &WebviewWindow, fallback_url: Strin
     }
 }
 
+/// Shows a toast whose click launches `link` through the registered axiom:// handler.
+/// Protocol activation needs no COM activator, so it works from Action Center and after Axiom exits.
+#[cfg(windows)]
+pub fn show_link_toast(title: &str, body: &str, link: &str) -> windows::core::Result<()> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(
+        r#"<toast activationType="protocol"><visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>"#,
+    ))?;
+    doc.DocumentElement()?
+        .SetAttribute(&HSTRING::from("launch"), &HSTRING::from(link))?;
+    let texts = doc.GetElementsByTagName(&HSTRING::from("text"))?;
+    texts.Item(0)?.SetInnerText(&HSTRING::from(title))?;
+    texts.Item(1)?.SetInnerText(&HSTRING::from(body))?;
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(toast_app_id()))?.Show(&toast)
+}
+
+// Mirrors tauri-plugin-notification: cargo builds have no Start menu shortcut for AUMID, so borrow PowerShell's.
+#[cfg(windows)]
+fn toast_app_id() -> &'static str {
+    let in_cargo_target = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+        .is_some_and(|dir| {
+            dir.ends_with(std::path::Path::new("target").join("debug"))
+                || dir.ends_with(std::path::Path::new("target").join("release"))
+        });
+    if in_cargo_target {
+        r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+    } else {
+        AUMID
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

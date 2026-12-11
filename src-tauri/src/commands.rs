@@ -376,6 +376,7 @@ pub fn desktop_notify(
     state: State<'_, AppRuntime>,
     title: String,
     body: String,
+    link: Option<String>,
 ) -> Result<(), String> {
     let enabled = state
         .prefs
@@ -384,6 +385,14 @@ pub fn desktop_notify(
         .unwrap_or(true);
     if !enabled {
         return Ok(());
+    }
+    if let Some(link) = link {
+        if crate::win_native::parse_deep_link(&link).is_none() {
+            return Err("Notification link must be a valid axiom:// link".to_string());
+        }
+        #[cfg(windows)]
+        return crate::win_native::show_link_toast(&title, &body, &link)
+            .map_err(|e| format!("Could not send notification: {e}"));
     }
     app.notification()
         .builder()

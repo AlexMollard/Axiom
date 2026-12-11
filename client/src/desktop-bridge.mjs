@@ -137,8 +137,8 @@ export async function openInBrowser(routeUrl = '/') {
   return invokeDesktop('desktop_open_in_browser', { routeUrl });
 }
 
-export async function notifyNative(title, body) {
-  return invokeDesktop('desktop_notify', { title, body });
+export async function notifyNative(title, body, link = null) {
+  return invokeDesktop('desktop_notify', { title, body, link });
 }
 
 export async function setTrayState(pendingCount, unreadCount) {

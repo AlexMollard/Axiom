@@ -124,6 +124,32 @@
   text-align: left;
 }
 
+.tabbar-dirty {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.tabbar-close {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--faint);
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.tabbar-close:hover {
+  background: var(--surface-inset);
+  color: var(--fg);
+}
+
 .titlebar-new-tab {
   width: 26px;
   height: 26px;

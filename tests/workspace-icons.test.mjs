@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {writeNote, readNote, saveFromEditor, backup, restore} from '../src/memory.mjs';
-import {WORKSPACE_ICONS_PATH, readWorkspaceIcons, searchWorkspaceIcons, serializeWorkspaceIcons} from '../src/workspace-icons.mjs';
+import {WORKSPACE_ICONS_PATH, readWorkspaceIcons, searchWorkspaceIcons, serializeWorkspaceIcons, withDefaultWorkspaceIcons} from '../src/workspace-icons.mjs';
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-icons-'));
@@ -13,6 +13,18 @@ async function fixture(t) {
   await fs.mkdir(config.vault);
   return {root, config};
 }
+
+test('unassigned workspaces get stable unique default icons that assignments override', async () => {
+  const ids = ['global', 'personal', '__unmapped', 'alpha', 'beta'];
+  const icons = await withDefaultWorkspaceIcons({alpha: 'rocket'}, ids);
+  assert.equal(icons.alpha, 'rocket');
+  assert.equal(icons.__all, 'library-big');
+  assert.ok(ids.every(id => typeof icons[id] === 'string' && icons[id]));
+  assert.equal(new Set(Object.values(icons)).size, Object.keys(icons).length);
+  assert.deepEqual(await withDefaultWorkspaceIcons({alpha: 'rocket'}, [...ids].reverse()), icons);
+  assert.equal((await withDefaultWorkspaceIcons({beta: icons.global}, ids)).beta, icons.global);
+  assert.notEqual((await withDefaultWorkspaceIcons({beta: icons.global}, ids)).global, icons.global);
+});
 
 test('first note requires a unique icon and subsequent writes retain it', async t => {
   const {config} = await fixture(t);

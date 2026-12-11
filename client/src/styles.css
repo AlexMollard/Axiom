@@ -38,8 +38,6 @@ code, pre, kbd { font-family: 'JetBrains Mono Variable', monospace; }
 .project-nav a { padding-block: 8px; }
 .project-dot, .workspace-dot { width: 7px; height: 7px; border: 1px solid var(--accent); border-radius: 2px; flex-shrink: 0; }
 .sidebar-bottom { margin-top: auto; padding-top: 25px; }
-.guard-note { display: flex; gap: 9px; border: 1px solid var(--border); border-radius: 10px; padding: 11px; color: var(--accent); font-size: 12px; }
-.guard-note span { color: var(--fg-secondary); }.guard-note small { display: block; color: var(--faint); font-size: 10px; margin-top: 3px; }
 .connection { display: flex; gap: 8px; align-items: center; margin: 15px 10px 0; color: var(--faint); font-size: 10px; }
 .connection-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .connection-dot-live { background: #81b88a; box-shadow: 0 0 6px rgba(129, 184, 138, 0.55); }
@@ -95,8 +93,8 @@ kbd { border: 1px solid var(--border); border-radius: 4px; color: var(--faint); 
 
 /* Navigation and reading hierarchy */
 .main-nav a, .project-nav a { font-size: 13px; }
-.nav-icon, .project-nav svg, .workspace-title svg, .guard-note svg { flex-shrink: 0; color: var(--accent); }
-.nav-count, .connection, .guard-note small { font-size: 11px; }
+.nav-icon, .project-nav svg, .workspace-title svg { flex-shrink: 0; color: var(--accent); }
+.nav-count, .connection { font-size: 11px; }
 .sidebar-section a, .panel-heading > a, .panel-footer a { display: inline-flex; align-items: center; gap: 4px; }
 .global-search svg, .icon-button svg { flex-shrink: 0; }
 .icon-button { display: grid; place-items: center; }

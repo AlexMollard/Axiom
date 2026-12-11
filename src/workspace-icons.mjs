@@ -59,6 +59,25 @@ export async function readWorkspaceIcons(config) {
   return {assignments: await parseWorkspaceIcons(note.content), revision: note.revision};
 }
 
+const ALL_VAULTS_ICON = 'library-big';
+
+// Display-only: unassigned workspaces get a hash-picked unused icon that is never saved, so any real assignment replaces it.
+export async function withDefaultWorkspaceIcons(assignments, ids) {
+  const names = [...await canonicalNames()].sort();
+  const icons = {__all: ALL_VAULTS_ICON, ...assignments};
+  const used = new Set(Object.values(icons));
+  for (const id of [...new Set(ids)].sort()) {
+    if (Object.hasOwn(assignments, id) || used.size >= names.length) continue;
+    let hash = 2166136261;
+    for (const ch of id) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619) >>> 0;
+    let i = hash % names.length;
+    while (used.has(names[i])) i = (i + 1) % names.length;
+    icons[id] = names[i];
+    used.add(names[i]);
+  }
+  return icons;
+}
+
 export async function searchWorkspaceIcons(config, query = '', limit = 24) {
   if (typeof query !== 'string' || !Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error('Icon search requires a text query and a limit between 1 and 1000.');
   const {assignments} = await readWorkspaceIcons(config);

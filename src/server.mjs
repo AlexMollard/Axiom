@@ -11,7 +11,7 @@ import MarkdownIt from 'markdown-it';
 import sanitizeHtml from 'sanitize-html';
 import { catalog, readNote, search, loadConfig, backup, saveFromEditor, saveReviewFromEditor, saveReviewsBatchFromEditor, refreshEmbeddings, hash } from './memory.mjs';
 import { buildWorkspaceGraph } from './workspace-graph.mjs';
-import { readWorkspaceIcons, searchWorkspaceIcons, getWorkspaceIconNodes } from './workspace-icons.mjs';
+import { readWorkspaceIcons, searchWorkspaceIcons, getWorkspaceIconNodes, withDefaultWorkspaceIcons } from './workspace-icons.mjs';
 import { workspaceDetail, updateWorkspace, configureOptimizer, optimizerConfigState, deleteNote, deleteWorkspace, listTrash, restoreTrash, protectedDeletionReason } from './management.mjs';
 import { createOptimizerManager, detectOptimizerProviders } from './optimizer.mjs';
 import {getReviewDiff} from './review-history.mjs';
@@ -321,7 +321,8 @@ export function createServer(config, configId = null) {
       }
       if (url.pathname === '/api/catalog') {
         await maybeReloadConfig(config);
-        const { assignments: workspaceIcons } = await readWorkspaceIcons(config);
+        const { assignments } = await readWorkspaceIcons(config);
+        const workspaceIcons = await withDefaultWorkspaceIcons(assignments, ['global', 'personal', '__unmapped', ...config.projects.map(({ id }) => id)]);
         const workspaceIconNodes = await getWorkspaceIconNodes(Object.values(workspaceIcons));
         const workspaceNames = {global: config.workspaceNames?.global || 'General', personal: config.workspaceNames?.personal || 'Personal', __unmapped: config.workspaceNames?.__unmapped || 'Unmapped', ...Object.fromEntries(config.projects.map(({id, name}) => [id, name || id]))};
         const workspaceGroups = Object.fromEntries(Object.keys(workspaceNames).map(id => [id, id === 'personal' ? 'personal' : config.workspaceGroups?.[id] === 'home' ? 'home' : 'work']));

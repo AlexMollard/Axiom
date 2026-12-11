@@ -137,9 +137,9 @@ export default function Notifications({ catalog, groups, pendingCount, onCatalog
       if (audible.length === 1) {
         const n = audible[0];
         const verb = n.reviewKind === 'changed' ? 'Updated agent note' : 'New agent note';
-        notifyNative(verb, `${n.title} (${n.path})`).catch(() => {});
+        notifyNative(verb, `${n.title} (${n.path})`, `axiom://note?path=${encodeURIComponent(n.path)}`).catch(() => {});
       } else {
-        notifyNative('Axiom review queue', `${audible.length} new or updated agent notes need review.`).catch(() => {});
+        notifyNative('Axiom review queue', `${audible.length} new or updated agent notes need review.`, 'axiom://review').catch(() => {});
       }
     }).catch(() => {});
   }, [unread, state, key]);
