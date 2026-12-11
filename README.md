@@ -25,7 +25,7 @@ Axiom is a local-first Windows app for people who work across notes, projects an
 | | |
 | --- | --- |
 | **Desktop-first** | A frameless window with its own title bar, tabs, split view and pop-out note windows. Windows 11 rounded corners, dark caption and a DPI-aware icon. |
-| **Always at hand** | Lives in the tray, opens a quick switcher anywhere with **Ctrl+Alt+K**, and sends Windows toast notifications you can mute per workspace. |
+| **Always at hand** | Lives in the tray, opens a quick switcher anywhere with **Ctrl+Alt+K**, and sends Windows toast notifications you can mute per workspace. Click one to open the note it is about. |
 | **Stays current** | Installs per user and updates itself in place from GitHub Releases. |
 | **Calm by design** | A neutral charcoal interface with a single clay accent, Manrope and JetBrains Mono type, and the Keystone "A." mark across the app, taskbar and installer. |
 
@@ -33,7 +33,7 @@ Axiom is a local-first Windows app for people who work across notes, projects an
 
 | | What Axiom gives you |
 | --- | --- |
-| **A workspace, not a file dump** | Organize projects into Work, Home and Personal groups with icons and pinned notes. Search the whole vault, jump through the command palette, or open notes in tabs and split view. |
+| **A workspace, not a file dump** | Organize projects into Work, Home and Personal groups with icons and pinned notes. Every workspace starts with its own icon until you or an agent choose another. Search the whole vault, jump through the command palette, or open notes in tabs and split view. |
 | **A live map of your knowledge** | Explore 2D and 3D graphs, spotlight clusters, follow links, replay bursts of agent activity, and pop the cinematic view onto a second monitor. |
 | **Markdown with real editing tools** | Write with live preview and recoverable drafts, inspect prior versions, or open a note in Obsidian. The canonical notes remain ordinary files. |
 | **Agent memory with a review boundary** | See new and changed findings, compare exact revisions, and keep `Owner/`, `Home.md` and protected control notes human-owned. |
