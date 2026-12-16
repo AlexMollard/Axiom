@@ -1,4 +1,5 @@
 import path from 'node:path';
+import {inside} from './memory.mjs';
 
 const oneLine = (value, max) => typeof value === 'string' && value.trim() && value.trim().length <= max && !/[\r\n\0]/.test(value);
 const list = (value, label) => {
@@ -78,10 +79,7 @@ export function locateProjects(config, {project, query, role, cwd} = {}) {
     if (!selected.length && inferredRole) selected = projects;
   } else if (cwd) {
     const directory = path.resolve(cwd);
-    selected = projects.filter(item => [item.root, ...(item.additionalRoots || [])].some(root => {
-      const rel = path.relative(path.resolve(root), directory);
-      return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
-    }));
+    selected = projects.filter(item => [item.root, ...(item.additionalRoots || [])].some(root => inside(path.resolve(root), directory)));
   } else selected = projects;
   if (!selected.length) return [];
   const related = new Set(selected.map(item => item.id));

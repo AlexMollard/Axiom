@@ -7,9 +7,8 @@ import { format } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import MarkdownIt from 'markdown-it';
 import sanitizeHtml from 'sanitize-html';
-import { catalog, readNote, search, loadConfig, backup, saveFromEditor, saveReviewFromEditor, saveReviewsBatchFromEditor, refreshEmbeddings, hash } from './memory.mjs';
+import { catalog, readNote, search, loadConfig, backup, saveFromEditor, saveReviewFromEditor, saveReviewsBatchFromEditor, refreshEmbeddings, hash, inside } from './memory.mjs';
 import { buildWorkspaceGraph } from './workspace-graph.mjs';
 import { readWorkspaceIcons, searchWorkspaceIcons, getWorkspaceIconNodes, withDefaultWorkspaceIcons } from './workspace-icons.mjs';
 import { workspaceDetail, updateWorkspace, configureOptimizer, optimizerConfigState, deleteNote, deleteWorkspace, listTrash, restoreTrash, protectedDeletionReason } from './management.mjs';
@@ -22,7 +21,8 @@ import {exportVaultArchive, previewVaultArchive, importVaultArchive} from './vau
 import {inventoryUsage, getNoteUsage, getActivity, getHeat} from './note-usage.mjs';
 import {embeddingStatus} from './embeddings.mjs';
 import {getNoteHistory, getNoteHistoryRevision, restoreNoteHistoryFromEditor} from './note-history.mjs';
-import {headingSlug, resolveNote} from './note-links.mjs';
+import {createMarkdownRenderer, resolveNote} from '../shared/markdown-core.mjs';
+import {bodyOf} from './frontmatter.mjs';
 import {getCleanup} from './cleanup.mjs';
 import {createEventHub} from './live-events.mjs';
 
@@ -41,76 +41,11 @@ const desktopOnlyPage = nonce => `<!doctype html>
 <style nonce="${nonce}">body{margin:0;min-height:100vh;display:grid;place-items:center;background:#161616;color:#f0f0ef;font:15px/1.6 system-ui,sans-serif}main{max-width:440px;padding:32px;text-align:center}img{width:72px;height:72px}h1{font-size:22px;margin:16px 0 8px}p{color:#cfcfcd;margin:0 0 8px}code{color:#f3b896}</style></head>
 <body><main><img src="/axiom-icon.png" alt=""><h1>Axiom is a desktop app</h1><p>Open the Axiom app from the Start menu or tray to read and edit your vault.</p><p>This local server still powers the app, the <code>axiom-memory</code> CLI and the MCP integration.</p></main></body></html>`;
 
-function noteHref(note, target, wiki = false) {
-  const fragment = target.includes('#') ? target.slice(target.indexOf('#') + 1) : '';
-  let decoded = fragment;
-  try { decoded = decodeURIComponent(fragment); } catch {}
-  return '/?note=' + encodeURIComponent(note.path) + (fragment ? '#' + encodeURIComponent(wiki ? headingSlug(decoded) : decoded) : '');
-}
-
-
-const sharedMd = new MarkdownIt({ html: false, linkify: false, breaks: false });
-sharedMd.inline.ruler.before('link', 'wikilink', (state, silent) => {
-  const start = state.pos;
-  if (state.src.slice(start, start + 2) !== '[[') return false;
-  const end = state.src.indexOf(']]', start + 2);
-  if (end < 0) return false;
-  const [target, ...label] = state.src.slice(start + 2, end).split('|');
-  if (!target.trim()) return false;
-  if (!silent) {
-    const { current, notes = [], graph = null } = state.env || {};
-    const trimmed = target.trim();
-    const note = trimmed.startsWith('#') ? notes.find(item => item.path === current) || {path: current} : resolveNote(trimmed, current, notes);
-    if (graph && target.trim().split('#')[0].split('?')[0] && !/^[a-z][a-z\d+.-]*:/i.test(target.trim()) && !target.trim().startsWith('//')) {
-      if (note && note.path !== current) graph.targets.add(note.path);
-      else if (!note) graph.unresolvedCount++;
-    }
-    if (note) {
-      const open = state.push('link_open', 'a', 1);
-      open.attrSet('href', noteHref(note, trimmed, true));
-    }
-    const text = state.push('text', '', 0);
-    text.content = label.join('|').trim() || target.trim();
-    if (note) state.push('link_close', 'a', -1);
-  }
-  state.pos = end + 2;
-  return true;
-});
-const originalSharedLink = sharedMd.renderer.rules.link_open || ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
-sharedMd.renderer.rules.link_open = (tokens, idx, options, env, self) => {
-  const token = tokens[idx];
-  const href = token.attrGet('href') || '';
-  const { current, notes = [], graph = null } = env || {};
-  if (!href.startsWith('/?note=') && /\.md(?:[?#]|$)/i.test(href) && !/^[a-z][a-z\d+.-]*:/i.test(href) && !href.startsWith('//')) {
-    const note = resolveNote(href, current, notes);
-    if (graph) {
-      if (note && note.path !== current) graph.targets.add(note.path);
-      else if (!note) graph.unresolvedCount++;
-    }
-    token.attrSet('href', note ? noteHref(note, href) : '#');
-  }
-  return originalSharedLink(tokens, idx, options, env, self);
-};
-// Remote and embedded content is not loaded by the reader.
-sharedMd.renderer.rules.image = (tokens, idx) => sharedMd.utils.escapeHtml(tokens[idx].content || 'Image');
-sharedMd.core.ruler.push('heading_ids', state => {
-  const used = state.env?.used || new Map();
-  for (let i = 0; i < state.tokens.length; i++) {
-    const token = state.tokens[i];
-    if (token.type !== 'heading_open') continue;
-    const text = (state.tokens[i + 1]?.children || []).map(child =>
-      ['text', 'code_inline', 'image'].includes(child.type) ? child.content :
-      ['softbreak', 'hardbreak'].includes(child.type) ? ' ' : '').join('');
-    const base = headingSlug(text);
-    const count = used.get(base) || 0;
-    used.set(base, count + 1);
-    token.attrSet('id', count ? `${base}-${count + 1}` : base);
-  }
-});
+const sharedMd = createMarkdownRenderer({collectGraph: true});
 
 export function renderMarkdown(content, current, notes, graph = null) {
   const env = { current, notes, graph, used: new Map() };
-  const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+  const body = bodyOf(content);
   if (graph?.linksOnly) {
     const tokens = sharedMd.parse(body, env);
     for (const token of tokens) {
@@ -251,8 +186,7 @@ export function createServer(config, configId = null) {
           if (!/\.zip$/i.test(target)) return json(400, {error: 'Axiom archives must use the .zip extension.'});
           const resolved = path.resolve(target);
           if (url.pathname === '/api/archive/export') {
-            const vaultRelative = path.relative(path.resolve(config.vault), resolved);
-            if (vaultRelative === '' || (!vaultRelative.startsWith('..' + path.sep) && vaultRelative !== '..' && !path.isAbsolute(vaultRelative))) return json(400, {error: 'Export the archive outside the live vault.'});
+            if (inside(config.vault, resolved)) return json(400, {error: 'Export the archive outside the live vault.'});
             return json(200, await exportVaultArchive(config, resolved));
           }
           if (url.pathname === '/api/archive/import/preview') return json(200, await previewVaultArchive(config, resolved));

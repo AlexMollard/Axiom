@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import {readNote} from './memory.mjs';
+import {FRONTMATTER_RE, jsonFences} from './frontmatter.mjs';
 
 export const WORKSPACE_ICONS_PATH = 'Agents/Workspace icons.md';
 
@@ -39,12 +40,12 @@ export async function validateWorkspaceIcons(assignments) {
 }
 
 export async function parseWorkspaceIcons(content) {
-  const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  const frontmatter = FRONTMATTER_RE.exec(content);
   if (!frontmatter || !/^status:\s*current\s*$/m.test(frontmatter[1]) || !/^project:\s*global\s*$/m.test(frontmatter[1])) throw new Error('Workspace icons note must have status: current and project: global.');
-  const blocks = [...content.matchAll(/^```json\s*\r?\n([\s\S]*?)\r?\n```\s*$/gm)];
+  const blocks = jsonFences(content);
   if (blocks.length !== 1) throw new Error('Workspace icons note must contain exactly one fenced JSON object.');
   let assignments;
-  try { assignments = JSON.parse(blocks[0][1]); } catch { throw new Error('Workspace icons note contains invalid JSON.'); }
+  try { assignments = JSON.parse(blocks[0]); } catch { throw new Error('Workspace icons note contains invalid JSON.'); }
   return validateWorkspaceIcons(assignments);
 }
 

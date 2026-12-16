@@ -1,3 +1,5 @@
+import {FRONTMATTER_RE, jsonFences} from './frontmatter.mjs';
+
 export const REVIEW_LEDGER_PATH = 'Owner/Reviews.md';
 
 export function validateAgentNotePath(value) {
@@ -6,12 +8,12 @@ export function validateAgentNotePath(value) {
 }
 
 export function parseReviewLedger(content) {
-  const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  const frontmatter = FRONTMATTER_RE.exec(content);
   if (!frontmatter || !/^status:\s*current\s*$/m.test(frontmatter[1]) || !/^project:\s*global\s*$/m.test(frontmatter[1])) throw new Error('Review ledger requires status current and project global.');
-  const fences = [...content.matchAll(/^```json\s*\r?\n([\s\S]*?)\r?\n```\s*$/gm)];
+  const fences = jsonFences(content);
   if (fences.length !== 1) throw new Error('Review ledger requires one JSON fence.');
   let data;
-  try { data = JSON.parse(fences[0][1]); } catch { throw new Error('Invalid review ledger JSON.'); }
+  try { data = JSON.parse(fences[0]); } catch { throw new Error('Invalid review ledger JSON.'); }
   if (!data || Array.isArray(data) || typeof data !== 'object' || ![1, 2].includes(data.version) || !data.reviews || Array.isArray(data.reviews) || typeof data.reviews !== 'object' || Object.keys(data).some(key => !['version', 'reviews'].includes(key))) throw new Error('Invalid review ledger schema.');
   for (const [notePath, entry] of Object.entries(data.reviews)) {
     validateAgentNotePath(notePath);

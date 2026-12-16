@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it';
-import {headingSlug} from './note-links.mjs';
+import {collectHeadingAnchors, inlineText} from '../shared/markdown-core.mjs';
+import {blankFrontmatter} from './frontmatter.mjs';
 
 const markdown = new MarkdownIt({html: false, linkify: false, breaks: false});
 markdown.inline.ruler.before('link', 'wikilink', (state, silent) => {
@@ -93,21 +94,9 @@ export async function rankEntries(entries, words, key) {
 }
 
 export function passageEvidence(content, title, path, words) {
-  const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, match => match.replace(/[^\r\n]/g, ' '));
+  const body = blankFrontmatter(content);
   const tokens = markdown.parse(body, {});
-  const headings = [];
-  const used = new Map();
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (token.type !== 'heading_open') continue;
-    const text = (tokens[i + 1]?.children || []).map(child =>
-      ['text', 'code_inline', 'image'].includes(child.type) ? child.content :
-      ['softbreak', 'hardbreak'].includes(child.type) ? ' ' : '').join('');
-    const base = headingSlug(text);
-    const count = used.get(base) || 0;
-    used.set(base, count + 1);
-    headings.push({line: token.map[0] + 1, heading: text, anchor: count ? `${base}-${count + 1}` : base});
-  }
+  const headings = collectHeadingAnchors(tokens).map(({line, text, anchor}) => ({line, heading: text, anchor}));
   const lines = body.split(/\r?\n/);
   const hasWord = text => {
     const terms = new Set(lexicalTerms(text));
@@ -120,8 +109,6 @@ export function passageEvidence(content, title, path, words) {
   if (index < 0) index = lines.findIndex((line, i) => line.trim() && !headingLines.has(i + 1));
   if (index < 0) index = 0;
   const nearest = headings.filter(item => item.line <= index + 1).at(-1);
-  const excerpt = (markdown.parseInline(lines.slice(index, index + 4).join(' '), {})[0]?.children || []).map(child =>
-    ['text', 'code_inline', 'image'].includes(child.type) ? child.content :
-    ['softbreak', 'hardbreak'].includes(child.type) ? ' ' : '').join('').replace(/\s+/g, ' ').trim().slice(0, 400);
+  const excerpt = inlineText(markdown.parseInline(lines.slice(index, index + 4).join(' '), {})[0]?.children).replace(/\s+/g, ' ').trim().slice(0, 400);
   return {heading: nearest?.heading || '', anchor: nearest?.anchor || '', line: index + 1, matchReason, excerpt};
 }

@@ -1,16 +1,16 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {loadConfig, catalog, locked, safePath, readRawNote, prepareMarkdown, commitMarkdown, backupUnlocked, hash, crlf} from './memory.mjs';
+import {loadConfig, catalog, locked, safePath, readRawNote, prepareMarkdown, commitMarkdown, backupUnlocked, hash, crlf, missing} from './memory.mjs';
 import {WORKSPACE_ICONS_PATH, readWorkspaceIcons, validateWorkspaceIcons, serializeWorkspaceIcons} from './workspace-icons.mjs';
 import {embeddingSettings} from './embeddings.mjs';
 import {sanitizeOptimizerSettings, validateOptimizerSettings} from './optimizer.mjs';
 import {applyProjectLocations, projectLocations, validateProjectLocations} from './project-locations.mjs';
+import {atomicWrite} from './atomic-file.mjs';
 
 const protectedPaths = new Set(['owner/policies.md', 'owner/preferences.md', 'owner/reviews.md', WORKSPACE_ICONS_PATH.toLowerCase()]);
 export const protectedDeletionReason = value => typeof value === 'string' && protectedPaths.has(value.toLowerCase()) ? 'This control note cannot be deleted.' : null;
 const conflict = message => Object.assign(new Error(message), {status: 409});
-const missing = error => error.code === 'ENOENT';
 async function refresh(config) {
   if (!config.configPath) throw new Error('Management requires a trusted config path.');
   const bytes = await fs.readFile(config.configPath);
@@ -158,12 +158,8 @@ async function move(source, target) {
 }
 async function checkpoint(dir, manifest, state) {
   const updated = {...manifest, state};
-  const temp = path.join(dir, `manifest-${randomUUID()}.tmp`);
-  try {
-    await fs.writeFile(temp, crlf(JSON.stringify(updated, null, 2) + '\n'), {flag: 'wx'});
-    await fs.rename(temp, path.join(dir, 'manifest.json'));
-    manifest.state = state;
-  } finally { await fs.rm(temp, {force: true}); }
+  await atomicWrite(path.join(dir, 'manifest.json'), crlf(JSON.stringify(updated, null, 2) + '\n'));
+  manifest.state = state;
 }
 async function trash(config, type, name, notes, workspace) {
   for (const note of notes) {

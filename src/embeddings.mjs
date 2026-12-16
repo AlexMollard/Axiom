@@ -1,9 +1,10 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
 import MarkdownIt from 'markdown-it';
-import {headingSlug} from './note-links.mjs';
+import {hash} from './memory.mjs';
+import {collectHeadingAnchors} from '../shared/markdown-core.mjs';
+import {blankFrontmatter} from './frontmatter.mjs';
 
 const IS_LE = os.endianness() === 'LE';
 // Cache keys contain no note paths or text. Changes to formatting invalidate every vector.
@@ -12,7 +13,6 @@ const MAX_ROWS = 16384, MAX_CHUNKS = 16000, MAX_CORPUS_BYTES = 32 * 1024 * 1024,
 const MAX_QUERY_BYTES = 1800, BATCH = 32, MAX_QUEUE = 16;
 const jobs = new Map(), queryCache = new Map(), chunkCache = new Map();
 const markdown = new MarkdownIt({html: false});
-const hash = text => createHash('sha256').update(text).digest('hex');
 const cachePath = config => path.join(path.dirname(config.configPath || config.vault), '.state', 'embeddings.sqlite');
 const modelName = name => name.includes(':') ? name : `${name}:latest`;
 
@@ -165,15 +165,12 @@ function chunksFor(entry, budget, contentOnly = false) {
     return hit;
   }
   const content = String(entry.content || '');
-  const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, match => match.replace(/[^\r\n]/g, ' '));
+  const body = blankFrontmatter(content);
   const lines = body.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g).filter(Boolean), tokens = markdown.parse(body, {}), headings = new Map(), used = new Map();
   const starts = []; let offset = 0;
   for (const line of lines) { starts.push(offset); offset += line.length; }
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i]; if (token.type !== 'heading_open') continue;
-    const heading = (tokens[i + 1]?.children || []).map(child => ['text', 'code_inline', 'image'].includes(child.type) ? child.content : ['softbreak', 'hardbreak'].includes(child.type) ? ' ' : '').join('');
-    const base = headingSlug(heading), n = used.get(base) || 0; used.set(base, n + 1);
-    headings.set(token.map[0] + 1, {heading, anchor: n ? `${base}-${n + 1}` : base, start: starts[token.map[0]], end: starts[token.map[1]] ?? body.length});
+  for (const {line, endLine, text, anchor} of collectHeadingAnchors(tokens, used)) {
+    headings.set(line, {heading: text, anchor, start: starts[line - 1], end: starts[endLine] ?? body.length});
   }
   const chunks = []; let current = '', currentStart = 0, heading = '', anchor = '', headingRange = null, incomplete = false;
   const flush = () => {

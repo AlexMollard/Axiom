@@ -14,11 +14,14 @@ import {embeddingSettings, embeddingStatus, semanticSearch} from './embeddings.m
 import {syncVaultIndex, queryVaultFts} from './vault-index.mjs';
 import {findPortablePathIssues} from './portable-paths.mjs';
 import {locateProjects, validateProjectLocations} from './project-locations.mjs';
+import {FRONTMATTER_RE, splitFrontmatter} from './frontmatter.mjs';
+import {atomicWrite} from './atomic-file.mjs';
 const appDir = path.dirname(fileURLToPath(import.meta.url));
 const hash = value => createHash('sha256').update(value).digest('hex');
 const crlf = text => text.replace(/\r?\n/g, '\r\n');
-const missing = error => error.code === 'ENOENT';
-const inside = (root, target) => { const rel = path.relative(root, target); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); };
+// Shared path/ENOENT guards: every module that touches vault paths uses these.
+export const missing = error => error?.code === 'ENOENT';
+export const inside = (root, target) => { const rel = path.relative(root, target); return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel)); };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function loadConfig(configPath = process.env.AXIOM_CONFIG || process.env.SHARED_BRAIN_CONFIG || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.config'), 'Axiom', 'config.json')) {
@@ -77,14 +80,8 @@ async function safePath(root, relative, allowMissing = false, allowHidden = fals
 }
 
 function metadata(relative, content, stat) {
-  const fields = {};
-  const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   // Agent metadata is deliberately flat. Ordinary owner notes need no frontmatter.
-  for (const line of (frontmatter?.[1] || '').split(/\r?\n/)) {
-    const match = line.match(/^([a-z_]+):\s*(.*?)\s*$/);
-    if (match) fields[match[1]] = match[2].replace(/^['"]|['"]$/g, '');
-  }
-  const body = content.slice(frontmatter?.[0].length || 0);
+  const {fields, body} = splitFrontmatter(content);
   const projectMatch = relative.match(/^(?:Owner\/Projects\/([^/]+)\.md|Agents\/Memory\/Projects\/([^/]+)\/)/);
   const project = fields.project || projectMatch?.[1] || projectMatch?.[2] || (relative.startsWith('Agents/Memory/Imported/') ? 'unmapped-import' : 'global');
   const links = [...body.matchAll(/\[\[([^\]|#]+)(?:[^\]]*)\]\]|\]\(([^)\s]+\.md)(?:#[^)]*)?\)/g)].map(match => match[1] || match[2]);
@@ -241,7 +238,7 @@ function passageMatch(content, words) {
 // The body passage of `span` chars covering the most distinct query words; frontmatter is skipped.
 function densestPassage(content, words, span = 420) {
   const wanted = new Set(words);
-  const bodyStart = content.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0].length ?? 0;
+  const bodyStart = content.match(FRONTMATTER_RE)?.[0].length ?? 0;
   const hits = [];
   for (const match of content.slice(bodyStart).matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}+#]*/gu)) {
     const found = lexicalTerms(match[0]).filter(word => wanted.has(word));
@@ -408,7 +405,7 @@ export async function policies(config, cwd = process.cwd(), query = '', usage = 
       let start = Math.max(0, hit - 80), end = Math.min(note.content.length, Math.max(matchEnd, hit + 420));
       if (referencesOnly && !semanticEvidence) {
         // The overlap must sit inside the excerpt that gets injected: long notes matched on words scattered far apart.
-        const bodyStart = note.content.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0].length ?? 0;
+        const bodyStart = note.content.match(FRONTMATTER_RE)?.[0].length ?? 0;
         const terms = new Set(lexicalTerms(`${note.title} ${note.content.slice(Math.max(start, bodyStart), end)}`));
         if (words.filter(word => terms.has(word)).length < minimumOverlap) continue;
       }
@@ -671,9 +668,7 @@ async function commitMarkdown(config, {relative, content, full, current}) {
   }
   await fs.mkdir(path.dirname(full), {recursive: true});
   await safePath(config.vault, relative, true);
-  const temporary = `${full}.${randomUUID()}.tmp`;
-  try { await fs.writeFile(temporary, content, {flag: 'wx'}); await fs.rename(temporary, full); }
-  finally { await fs.rm(temporary, {force: true}); }
+  await atomicWrite(full, content);
   return readNote(config, relative);
 }
 
@@ -700,34 +695,31 @@ async function saveMarkdown(config, relative, content, expectedRevision, {agent 
   });
 }
 
-async function inventory(root) {
-  const files = [];
+// One traversal for backup and restore: refuses links, visits files in sorted order.
+async function walkSnapshot(root, onFile) {
   async function walk(relative = '') {
     for (const entry of await fs.readdir(path.join(root, relative), {withFileTypes: true})) {
       if (entry.isSymbolicLink()) throw new Error(`Snapshot refuses links: ${entry.name}`);
       const rel = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isDirectory()) await walk(rel);
-      else if (entry.isFile()) files.push({path: rel, sha256: hash(await fs.readFile(path.join(root, rel)))});
+      else if (entry.isFile()) await onFile(rel);
     }
   }
   if ((await fs.lstat(root)).isSymbolicLink()) throw new Error('Snapshot root cannot be a link.');
-  await walk(); return files.sort((a,b) => a.path.localeCompare(b.path));
+  await walk();
+}
+
+async function inventory(root) {
+  const files = [];
+  await walkSnapshot(root, async rel => files.push({path: rel, sha256: hash(await fs.readFile(path.join(root, rel)))}));
+  return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 const SNAPSHOT_NAME = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}$/;
 
 async function collectPaths(root) {
   const relPaths = [];
-  async function walk(relative = '') {
-    for (const entry of await fs.readdir(path.join(root, relative), {withFileTypes: true})) {
-      if (entry.isSymbolicLink()) throw new Error(`Snapshot refuses links: ${entry.name}`);
-      const rel = relative ? `${relative}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) await walk(rel);
-      else if (entry.isFile()) relPaths.push(rel);
-    }
-  }
-  if ((await fs.lstat(root)).isSymbolicLink()) throw new Error('Snapshot root cannot be a link.');
-  await walk();
+  await walkSnapshot(root, rel => relPaths.push(rel));
   return relPaths.sort((a, b) => a.localeCompare(b));
 }
 

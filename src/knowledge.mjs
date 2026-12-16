@@ -1,5 +1,6 @@
 import { catalog, catalogWithContent, readNote, readNotes, projectFor, search } from './memory.mjs';
-import {resolveNote} from './note-links.mjs';
+import {resolveNote} from '../shared/markdown-core.mjs';
+import {splitFrontmatter} from './frontmatter.mjs';
 
 const recent = (a, b) => b.updated.localeCompare(a.updated) || a.path.localeCompare(b.path);
 function workspaceNotes(config, id, notes) {
@@ -8,13 +9,8 @@ function workspaceNotes(config, id, notes) {
   return notes.filter(note => id === '__unmapped' ? !['global', 'personal'].includes(note.project) && !ids.has(note.project) : note.project === id);
 }
 function contentParts(content) {
-  const front = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  const fields = Object.create(null);
-  for (const line of (front?.[1] || '').split(/\r?\n/)) {
-    const match = line.match(/^([a-z_]+):\s*(.*?)\s*$/i);
-    if (match) fields[match[1].toLowerCase()] = match[2].replace(/^['"]|['"]$/g, '');
-  }
-  const body = content.slice(front?.[0].length || 0)
+  const {fields, body: frontBody} = splitFrontmatter(content, {lowercaseKeys: true});
+  const body = frontBody
     .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[^\n]*(?:\n|$)/gm, '')
     .replace(/`+[^`\n]*`+/g, '');
   return { fields, body };

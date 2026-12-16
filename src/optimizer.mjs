@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { catalogWithContent, readRawNote, writeNote, crlf } from './memory.mjs';
+import { catalogWithContent, readRawNote, writeNote, crlf, inside, missing } from './memory.mjs';
 import { REVIEW_LEDGER_PATH } from './note-reviews.mjs';
 import { readWorkspaceIcons, searchWorkspaceIcons } from './workspace-icons.mjs';
 import { protectedDeletionReason, deleteNote } from './management.mjs';
@@ -11,6 +11,8 @@ import { createRecoverySnapshot } from './recovery.mjs';
 import { getCleanup } from './cleanup.mjs';
 import { getMemoryHealth } from './knowledge.mjs';
 import { getNoteUsage } from './note-usage.mjs';
+import {bodyOf, splitFrontmatter} from './frontmatter.mjs';
+import {atomicWrite} from './atomic-file.mjs';
 
 export const OPTIMIZER_PROVIDERS = ['auto', 'agy', 'omp', 'claude', 'codex', 'anthropic', 'openai', 'gemini'];
 const CLI_ORDER = ['agy', 'omp', 'claude', 'codex'];
@@ -50,12 +52,6 @@ export const DEFAULT_OPTIMIZER_SETTINGS = Object.freeze({
   maxNotesPerBatch: 18,
   timeoutMs: 240000,
 });
-
-const missing = error => error?.code === 'ENOENT';
-const inside = (root, target) => {
-  const rel = path.relative(root, target);
-  return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
-};
 
 export function validateOptimizerSettings(raw = {}) {
   if (raw !== undefined && (typeof raw !== 'object' || raw === null || Array.isArray(raw))) {
@@ -499,10 +495,8 @@ function isTrashBlocked(note, pins) {
   return null;
 }
 
-const bodyOf = content => String(content || '').replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim();
-
 export function detectFormatIssues(note) {
-  const body = bodyOf(note?.content);
+  const body = bodyOf(note?.content, {trim: true});
   const issues = [];
   if (/Imported machine-maintained/i.test(body)) issues.push('imported-wrapper');
   if (/(?:^|\r?\n)---\r?\n(?:name|description|metadata|originSessionId|node_type):/im.test(body)) issues.push('embedded-yaml-frontmatter');
@@ -531,14 +525,18 @@ function canonicalTargetPath(targetWorkspace, requestedPath, sourcePath) {
   return `${prefix}${withExt}`;
 }
 
+// Rebuilds frontmatter keeping the original closer newline; returns null when absent.
+function spliceFrontmatter(content, {drop, add}) {
+  const {raw, body} = splitFrontmatter(content);
+  if (!raw) return null;
+  const closer = raw.endsWith('---\r\n') ? '\r\n' : raw.endsWith('---\n') ? '\n' : '';
+  const lines = raw.replace(/^---\r?\n/, '').replace(/\r?\n---(?:\r?\n|$)/, '').split(/\r?\n/).filter(line => !drop.test(line));
+  return `---\r\n${[...lines, ...add].join('\r\n')}\r\n---${closer}${body}`;
+}
+
 function ensureFrontmatterProject(content, targetWorkspace) {
-  const fm = String(content || '').match(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/);
-  if (!fm) {
-    return `---\r\nproject: ${targetWorkspace}\r\n---\r\n${content}`;
-  }
-  const lines = fm[1].split(/\r?\n/).filter(line => !/^project:/i.test(line));
-  lines.push(`project: ${targetWorkspace}`);
-  return `---\r\n${lines.join('\r\n')}\r\n---${fm[2]}${content.slice(fm[0].length)}`;
+  return spliceFrontmatter(content, {drop: /^project:/i, add: [`project: ${targetWorkspace}`]})
+    || `---\r\nproject: ${targetWorkspace}\r\n---\r\n${content}`;
 }
 
 function buildBatchPrompt({ workspace, availableWorkspaces, batchIndex, totalBatches, mutableNotes, contextNotes, repoSummary, recentCommits, cleanupHints, deepRepoCheck }) {
@@ -689,7 +687,7 @@ export async function applyOptimizationActions(config, actions, { dryRun = false
       }
       const baseContent = typeof action.content === 'string' && action.content.trim() ? action.content : sourceNote.content;
       const finalContent = ensureFrontmatterProject(baseContent, targetWorkspace);
-      if (bodyOf(finalContent).length < 20) {
+      if (bodyOf(finalContent, {trim: true}).length < 20) {
         counts.skipped++;
         results.push({ type: 'move', path: action.path, targetPath, title: sourceNote.title, reason: action.reason, outcome: 'skipped', error: 'Refused empty or too-short relocated body.' });
         continue;
@@ -743,7 +741,7 @@ export async function applyOptimizationActions(config, actions, { dryRun = false
         continue;
       }
       if (mutated.has(target.path)) continue;
-      if (typeof action.content !== 'string' || bodyOf(action.content).length < 20) {
+      if (typeof action.content !== 'string' || bodyOf(action.content, {trim: true}).length < 20) {
         counts.skipped++;
         results.push({ type: 'update', path: action.path, title: target.title, reason: action.reason, outcome: 'skipped', error: 'Refused empty or too-short optimized body.' });
         continue;
@@ -774,7 +772,7 @@ export async function applyOptimizationActions(config, actions, { dryRun = false
         results.push({ type: 'merge', targetPath, title: existingTarget?.title, reason: action.reason, outcome: 'blocked', error: targetBlocked });
         continue;
       }
-      if (typeof action.content !== 'string' || bodyOf(action.content).length < 20) {
+      if (typeof action.content !== 'string' || bodyOf(action.content, {trim: true}).length < 20) {
         counts.skipped++;
         results.push({ type: 'merge', targetPath, title: existingTarget?.title, reason: action.reason, outcome: 'skipped', error: 'Refused empty merged body.' });
         continue;
@@ -863,13 +861,8 @@ export async function applyOptimizationActions(config, actions, { dryRun = false
 }
 
 function markSupersededFrontmatter(content, targetPath) {
-  const fm = content.match(/^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/);
-  if (!fm) {
-    return `---\r\nstatus: superseded\r\nsuperseded_by: ${targetPath}\r\n---\r\n${content}`;
-  }
-  const lines = fm[1].split(/\r?\n/).filter(line => !/^(?:status|superseded_by):/i.test(line));
-  lines.push('status: superseded', `superseded_by: ${targetPath}`);
-  return `---\r\n${lines.join('\r\n')}\r\n---${fm[2]}${content.slice(fm[0].length)}`;
+  return spliceFrontmatter(content, {drop: /^(?:status|superseded_by):/i, add: ['status: superseded', `superseded_by: ${targetPath}`]})
+    || `---\r\nstatus: superseded\r\nsuperseded_by: ${targetPath}\r\n---\r\n${content}`;
 }
 
 function runHistoryPath(config) {
@@ -892,14 +885,7 @@ async function persistOptimizerRun(config, runRecord) {
   const file = runHistoryPath(config);
   const existing = await readOptimizerRuns(config);
   const runs = [runRecord, ...existing.filter(r => r.id !== runRecord.id)].slice(0, MAX_RUN_HISTORY);
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomUUID()}.tmp`;
-  try {
-    await fs.writeFile(temp, crlf(JSON.stringify({ version: 1, runs }, null, 2) + '\n'), { flag: 'wx' });
-    await fs.rename(temp, file);
-  } finally {
-    await fs.rm(temp, { force: true }).catch(() => {});
-  }
+  await atomicWrite(file, crlf(JSON.stringify({ version: 1, runs }, null, 2) + '\n'), {mkdir: true});
   return runs;
 }
 

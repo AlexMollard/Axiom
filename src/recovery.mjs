@@ -1,10 +1,10 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {backup, restore, policies, locked, safePath, hash, crlf} from './memory.mjs';
+import {backup, restore, policies, locked, safePath, hash, crlf, missing} from './memory.mjs';
+import {atomicWrite} from './atomic-file.mjs';
 
 const snapshotId = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[a-f0-9]{8}$/.test(value);
-const missing = error => error.code === 'ENOENT';
 async function reportPath(config, allowMissing = true) {
   return safePath(config.backupDir, 'restore-checks.json', allowMissing);
 }
@@ -17,11 +17,7 @@ async function readChecks(config) {
 }
 async function saveCheck(config, check) {
   const checks = [check, ...await readChecks(config)].slice(0, 20);
-  const target = await reportPath(config), temporary = `${target}.${randomUUID()}.tmp`;
-  try {
-    await fs.writeFile(temporary, crlf(JSON.stringify({version: 1, checks}, null, 2) + '\n'), {flag: 'wx'});
-    await fs.rename(temporary, target);
-  } finally { await fs.rm(temporary, {force: true}); }
+  await atomicWrite(await reportPath(config), crlf(JSON.stringify({version: 1, checks}, null, 2) + '\n'));
 }
 async function snapshotManifest(config, id) {
   if (!snapshotId(id)) throw new Error('Choose a valid snapshot ID.');

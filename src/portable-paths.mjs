@@ -1,7 +1,7 @@
 // Machine-specific absolute paths make agent memory non-portable across
 // machines and harnesses. This detector feeds the agent write guard and the
 // cleanup review; it never mutates content.
-const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+import {FRONTMATTER_RE as FRONTMATTER} from './frontmatter.mjs';
 // Scheme needs 2+ chars: one-letter "schemes" are Windows drives (C://work).
 const URL_TOKEN = /[A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s"'<>`]+/g;
 // UNC first so \\?\C:\... reports once as UNC instead of twice.

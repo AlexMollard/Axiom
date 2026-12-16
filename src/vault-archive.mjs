@@ -2,10 +2,11 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {zipSync, unzipSync} from 'fflate';
-import {locked, safePath, hash, crlf, backupUnlocked} from './memory.mjs';
+import {locked, safePath, hash, crlf, backupUnlocked, inside, missing} from './memory.mjs';
 import {REVIEW_LEDGER_PATH, parseReviewLedger} from './note-reviews.mjs';
 import {WORKSPACE_ICONS_PATH, parseWorkspaceIcons} from './workspace-icons.mjs';
 import {invokeModel} from './optimizer.mjs';
+import {atomicWrite} from './atomic-file.mjs';
 
 export const ARCHIVE_LIMITS = Object.freeze({
   maxEntries: 20000,
@@ -16,7 +17,6 @@ const MANIFEST_PATH = 'manifest.json';
 const SETTINGS_PATH = 'workspace-settings.json';
 const PORTABLE_SETTINGS_KEYS = ['workspaceNames', 'workspaceGroups', 'workspacePins'];
 const MAX_NOTE_BYTES = 2 * 1024 * 1024;
-const missing = error => error?.code === 'ENOENT';
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // Same segment rules as memory.safePath: forward-slash relative, no hidden, traversal, reserved or malformed segments.
@@ -30,13 +30,6 @@ const safeEntryPath = relative => {
 };
 
 const excludedSegment = relative => relative.split('/').some(part => part.startsWith('.') || part.toLowerCase() === '.trash');
-
-async function atomicWrite(target, bytes) {
-  await fs.mkdir(path.dirname(target), {recursive: true});
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  try { await fs.writeFile(temporary, bytes, {flag: 'wx'}); await fs.rename(temporary, target); }
-  finally { await fs.rm(temporary, {force: true}); }
-}
 
 // Portable settings carry only workspace presentation; never projects, roots or keys.
 function checkPortableSettings(settings) {
@@ -86,10 +79,7 @@ async function vaultEntryPaths(vault) {
 export async function exportVaultArchive(config, outputPath) {
   // The engine-level rule keeps CLI exports out of the vault, matching the HTTP endpoint.
   const target = path.resolve(outputPath);
-  const vaultRelative = path.relative(path.resolve(config.vault), target);
-  if (vaultRelative === '' || (!vaultRelative.startsWith('..' + path.sep) && vaultRelative !== '..' && !path.isAbsolute(vaultRelative))) {
-    throw new Error('Export the archive outside the live vault.');
-  }
+  if (inside(config.vault, target)) throw new Error('Export the archive outside the live vault.');
   const relPaths = await vaultEntryPaths(config.vault);
   if (relPaths.length > ARCHIVE_LIMITS.maxEntries) throw new Error(`Vault has more than ${ARCHIVE_LIMITS.maxEntries} files; archive export refuses.`);
   const payload = {};
@@ -117,7 +107,7 @@ export async function exportVaultArchive(config, outputPath) {
   payload[MANIFEST_PATH] = Buffer.from(crlf(JSON.stringify(manifest, null, 2) + '\n'), 'utf8');
   const archive = Buffer.from(zipSync(payload, {level: 6}));
   if (archive.length > ARCHIVE_LIMITS.maxCompressedBytes) throw new Error('Archive exceeds the 256 MiB compressed limit.');
-  await atomicWrite(target, archive);
+  await atomicWrite(target, archive, {mkdir: true});
   return {archivePath: target, archiveId: manifest.archiveId, entries: entries.length, settingsSha256: manifest.settingsSha256, sha256: hash(archive), size: archive.length};
 }
 
@@ -353,34 +343,34 @@ export async function importVaultArchive(config, archivePath, options = {}) {
     try {
       for (const entry of plan.additions) {
         const full = await safePath(config.vault, entry.path, true);
-        await atomicWrite(full, entry.bytes);
+        await atomicWrite(full, entry.bytes, {mkdir: true});
         written.push({full, previous: null});
       }
       for (const merged of merges) {
         const full = await safePath(config.vault, merged.path, true);
-        await atomicWrite(full, Buffer.from(merged.mergedContent, 'utf8'));
+        await atomicWrite(full, Buffer.from(merged.mergedContent, 'utf8'), {mkdir: true});
         written.push({full, previous: merged.localBytes});
       }
       for (const conflict of plan.conflicts) {
         if (merges.some(merged => merged.path === conflict.path)) continue;
         const storedAs = await uniqueSuffixPath(config, conflict.path, archive.archiveId);
         const full = await safePath(config.vault, storedAs, true);
-        await atomicWrite(full, conflict.bytes);
+        await atomicWrite(full, conflict.bytes, {mkdir: true});
         written.push({full, previous: null});
       }
       if (configTarget && configBytes !== null) {
         const merged = mergePortableSettings(JSON.parse(configBytes.toString('utf8')), archive.settings);
         if (merged) {
-          await atomicWrite(configTarget, Buffer.from(crlf(JSON.stringify(merged, null, 2) + '\n'), 'utf8'));
+          await atomicWrite(configTarget, Buffer.from(crlf(JSON.stringify(merged, null, 2) + '\n'), 'utf8'), {mkdir: true});
           configWritten = true;
         }
       }
     } catch (error) {
       for (const item of written.reverse()) {
         if (item.previous === null) await fs.rm(item.full, {force: true}).catch(() => {});
-        else await atomicWrite(item.full, item.previous).catch(() => {});
+        else await atomicWrite(item.full, item.previous, {mkdir: true}).catch(() => {});
       }
-      if (configWritten && configBytes !== null) await atomicWrite(configTarget, configBytes).catch(() => {});
+      if (configWritten && configBytes !== null) await atomicWrite(configTarget, configBytes, {mkdir: true}).catch(() => {});
       throw error;
     }
     return {

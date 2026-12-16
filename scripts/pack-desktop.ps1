@@ -81,6 +81,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $root 'package.json') -Destination (Join-Path $stageDir 'package.json') -Force
   Copy-Item -LiteralPath (Join-Path $root 'package-lock.json') -Destination (Join-Path $stageDir 'package-lock.json') -Force
   Copy-Item -LiteralPath (Join-Path $root 'src') -Destination (Join-Path $stageDir 'src') -Recurse -Force
+  Copy-Item -LiteralPath (Join-Path $root 'shared') -Destination (Join-Path $stageDir 'shared') -Recurse -Force
   Copy-Item -LiteralPath $distPath -Destination (Join-Path $stageDir 'dist') -Recurse -Force
   Copy-Item -LiteralPath (Join-Path $root 'integrations') -Destination (Join-Path $stageDir 'integrations') -Recurse -Force
 

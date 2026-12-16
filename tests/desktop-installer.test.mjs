@@ -98,7 +98,7 @@ async function packagedCopy(t) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'axiom-replace-')));
   t.after(() => fs.rm(root, {recursive: true, force: true}));
   const current = path.join(root, 'AxiomDesktop', 'current');
-  for (const name of ['src', 'integrations']) await fs.cp(path.resolve(name), path.join(current, name), {recursive: true});
+  for (const name of ['src', 'shared', 'integrations']) await fs.cp(path.resolve(name), path.join(current, name), {recursive: true});
   await fs.copyFile(path.resolve('package.json'), path.join(current, 'package.json'));
   await fs.symlink(path.resolve('node_modules'), path.join(current, 'node_modules'), 'junction');
   await fs.writeFile(path.join(current, 'sq.version'), '<package/>');

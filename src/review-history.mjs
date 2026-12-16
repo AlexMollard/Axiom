@@ -1,11 +1,9 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
 import {structuredPatch} from 'diff';
-import {readNote, safePath} from './memory.mjs';
+import {readNote, safePath, hash} from './memory.mjs';
 import {validateAgentNotePath} from './note-reviews.mjs';
 
-const hash = content => createHash('sha256').update(content).digest('hex');
 const revisionPath = revision => `.axiom/review-revisions/${revision}.md`;
 
 export async function preserveReviewedRevision(config, note) {
