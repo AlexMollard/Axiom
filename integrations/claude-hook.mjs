@@ -1,14 +1,8 @@
 import { loadConfig, policies, isProtectedPath } from '../src/memory.mjs';
 import { observeHarness } from '../src/harness-status.mjs';
-import { loadSeen, resetSeen, saveSeen, sessionId, shellCandidates, shellMutates } from '../src/hook-support.mjs';
+import { DENY_REASON, loadSeen, readHookInput, resetSeen, saveSeen, sessionId, shellCandidates, shellMutates } from '../src/hook-support.mjs';
 
-const input = await new Promise((resolve, reject) => {
-  let data = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', chunk => { data += chunk; });
-  process.stdin.on('end', () => { try { resolve(JSON.parse(data)); } catch (error) { reject(error); } });
-  process.stdin.on('error', reject);
-}).catch(error => { console.error(`Axiom hook input: ${error.message}`); process.exit(2); });
+const input = await readHookInput().catch(error => { console.error(`Axiom hook input: ${error.message}`); process.exit(2); });
 
 const event = input.hook_event_name;
 const cwd = input.cwd || process.cwd();
@@ -40,7 +34,7 @@ try {
         }
       }
     }
-    if (blocked) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Axiom owner notes and attachments are read-only. Propose corrections instead.' } }));
+    if (blocked) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: DENY_REASON } }));
   }
 } catch (error) {
   console.error(`Axiom ${event}: ${error.message}`);

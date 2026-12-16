@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import {DENY_REASON, exists, isObject, readText, samePath, slash} from './hook-support.mjs';
 
 // GitHub Copilot CLI adapter shared by the hook, the installer and the harness status page.
 // Copilot loads every ~/.copilot/hooks/*.json, so Axiom owns one file (axiom.json) and never edits the others.
@@ -13,18 +14,13 @@ export const COPILOT_EDIT_TOOLS = ['create', 'edit', 'apply_patch', 'str_replace
 // Copilot matches the whole tool name against this regular expression.
 export const COPILOT_GUARD_MATCHER = `^(?:${[...COPILOT_SHELL_TOOLS, ...COPILOT_EDIT_TOOLS].join('|')})$`;
 export const COPILOT_HOOK_TIMEOUT = 15;
-export const COPILOT_DENY_REASON = 'Axiom owner notes and attachments are read-only. Propose corrections instead.';
+export const COPILOT_DENY_REASON = DENY_REASON;
 export const COPILOT_INSTRUCTIONS_MARKER = 'Managed by the Axiom installer';
 
-const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const stripBom = text => text.replace(/^\uFEFF/, '');
-const slash = (value, platform) => platform === 'win32' ? String(value).replaceAll('\\', '/') : String(value);
-const samePath = (a, b, platform) => platform === 'win32' ? slash(a, platform).toLowerCase() === slash(b, platform).toLowerCase() : a === b;
 // PowerShell treats U+2018..U+201B as single quotes too, so each of them must be doubled.
 const powershellQuote = value => `'${String(value).replace(/['\u2018\u2019\u201A\u201B]/g, match => match + match)}'`;
 const shellQuote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
-const readText = async file => { try { return await fs.readFile(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; } };
-const exists = file => fs.access(file).then(() => true, () => false);
 
 export function copilotHome({ home = os.homedir(), env = process.env } = {}) {
   const configured = typeof env.COPILOT_HOME === 'string' ? env.COPILOT_HOME.trim() : '';

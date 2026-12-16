@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { HERMES_DENY_REASON, HERMES_HOOK_EVENTS, hermesEditCandidates, hermesPromptText } from '../src/hermes-integration.mjs';
-import { asciiJson, loadSeen, resetSeen, saveSeen, sessionId, shellCandidates, shellMutates } from '../src/hook-support.mjs';
+import { isObject, loadSeen, readHookInput, resetSeen, saveSeen, sessionId, shellCandidates, shellMutates, text, writeGuardFailed, writeHookJson } from '../src/hook-support.mjs';
 
 // Hermes Agent hook, called by the Axiom Hermes plugin (integrations/hermes-plugin) with the session's real
 // directory as cwd; it also accepts Hermes' shell-hook payload. The event name comes from hook_event_name.
@@ -8,17 +8,6 @@ import { asciiJson, loadSeen, resetSeen, saveSeen, sessionId, shellCandidates, s
 // matching references on every turn. post_compaction marks the session for that resend.
 // pre_tool_call prints {decision: 'block'} or nothing to allow.
 const RESEND = 'axiom:resend-owner-block';
-const text = value => typeof value === 'string' ? value : '';
-const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
-const write = output => new Promise((resolve, reject) => process.stdout.write(asciiJson(output), error => error ? reject(error) : resolve()));
-
-async function readInput() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  const input = JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^﻿/, ''));
-  if (!isObject(input)) throw new Error('hook input must be a JSON object');
-  return input;
-}
 
 async function context(input, event) {
   const { loadConfig, policies } = await import('../src/memory.mjs');
@@ -45,7 +34,7 @@ async function context(input, event) {
   if (seen && (full || references)) await saveSeen(config, session, seen);
   await observeHarness(config, 'hermes', event);
   const additional = [owner, references].filter(Boolean).join('\n\n');
-  if (additional) await write({ context: additional });
+  if (additional) await writeHookJson({ context: additional });
 }
 
 // Returns a block reason, or nothing to allow. Read-only shell commands never load the vault configuration.
@@ -70,7 +59,7 @@ async function guardReason(input) {
 
 // Unreadable input names no event, and a block on pre_llm_call would veto the whole turn, so it only logs.
 let input, event;
-try { input = await readInput(); event = input.hook_event_name; }
+try { input = await readHookInput(); event = input.hook_event_name; }
 catch (error) { console.error(`Axiom Hermes hook input: ${error.message}`); process.exit(1); }
 if (!HERMES_HOOK_EVENTS.includes(event)) {
   console.error(`Axiom Hermes hook: unknown event ${JSON.stringify(event)}`);
@@ -79,8 +68,8 @@ if (!HERMES_HOOK_EVENTS.includes(event)) {
   // Hermes fails open when a hook crashes, so a broken guard reports itself as a block with a reason.
   let reason;
   try { reason = await guardReason(input); }
-  catch (error) { reason = `Axiom write guard failed: ${error.message}. Fix the Axiom install, or disable the axiom Hermes plugin.`; }
-  if (reason) await write({ decision: 'block', reason });
+  catch (error) { reason = writeGuardFailed(error, 'disable the axiom Hermes plugin'); }
+  if (reason) await writeHookJson({ decision: 'block', reason });
 } else {
   try { await context(input, event); }
   catch (error) { console.error(`Axiom ${event}: ${error.message}`); process.exitCode = 1; }

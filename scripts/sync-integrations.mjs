@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {loadConfig, policies} from '../src/memory.mjs';
 import {copilotInstallation, prepareCopilotInstall} from '../src/copilot-integration.mjs';
 import {hermesInstallation, prepareHermesInstall} from '../src/hermes-integration.mjs';
+import {atomicWrite} from '../src/atomic-file.mjs';
 
 // Run by the desktop app at startup: a packaged update can move the checkout or node, so harness
 // configuration that names them is repaired here. Each integration is backed up before it is changed.
@@ -49,14 +50,7 @@ async function syncCopilot() {
   if (filesMatch) return console.log(`GitHub Copilot files already match this Axiom installation; status remains: ${installation.detail}`);
   const snapshot = await backup(copilot.writes, 'copilot-sync-report.json', installation.detail);
   for (const item of copilot.writes) {
-    await fs.mkdir(path.dirname(item.file), {recursive: true});
-    const temporary = `${item.file}.${randomUUID()}.tmp`;
-    try {
-      await fs.writeFile(temporary, item.content, {flag: 'wx'});
-      await fs.rename(temporary, item.file);
-    } finally {
-      await fs.rm(temporary, {force: true});
-    }
+    await atomicWrite(item.file, item.content, {mkdir: true});
   }
   console.log(`GitHub Copilot integration synchronized in ${copilot.paths.dir}. Rollback copies: ${snapshot}`);
 }

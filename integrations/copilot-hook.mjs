@@ -1,21 +1,11 @@
-import { COPILOT_DENY_REASON, COPILOT_EDIT_TOOLS, COPILOT_HOOK_EVENTS, COPILOT_SHELL_TOOLS, asciiJson, editCandidates, shellText, toolArguments } from '../src/copilot-integration.mjs';
-import { loadSeen, resetSeen, saveSeen, sessionId, shellCandidates, shellMutates } from '../src/hook-support.mjs';
+import { COPILOT_DENY_REASON, COPILOT_EDIT_TOOLS, COPILOT_HOOK_EVENTS, COPILOT_SHELL_TOOLS, editCandidates, shellText, toolArguments } from '../src/copilot-integration.mjs';
+import { loadSeen, readHookInput, resetSeen, saveSeen, sessionId, shellCandidates, shellMutates, text, writeGuardFailed, writeHookJson } from '../src/hook-support.mjs';
 
 // GitHub Copilot CLI hook. The event name is argv[2] because Copilot's payload does not carry it.
 // Context events print {additionalContext}; preToolUse prints {permissionDecision: 'deny'} or nothing to allow.
 const event = process.argv[2];
-const text = value => typeof value === 'string' ? value : '';
 // Copilot sends camelCase; snake_case is accepted for payloads from other Copilot clients.
 const pick = (input, ...keys) => keys.map(key => input[key]).find(value => value !== undefined);
-const write = output => new Promise((resolve, reject) => process.stdout.write(asciiJson(output), error => error ? reject(error) : resolve()));
-
-async function readInput() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  const input = JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, ''));
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('hook input must be a JSON object');
-  return input;
-}
 
 async function context(input) {
   const prompt = event === 'userPromptSubmitted';
@@ -32,7 +22,7 @@ async function context(input) {
   const additionalContext = await policies(config, cwd, prompt ? text(input.prompt) : '', { source: 'copilot', maxBytes: 8192, referencesOnly: prompt, lean: event === 'subagentStart', ...(seen ? { seen } : {}) });
   if (seen && additionalContext) await saveSeen(config, session, seen);
   await observeHarness(config, 'copilot', event);
-  if (additionalContext) await write({ additionalContext });
+  if (additionalContext) await writeHookJson({ additionalContext });
 }
 
 // Returns a denial reason, or nothing to allow. Read-only shell commands never load the vault configuration.
@@ -60,10 +50,10 @@ if (!COPILOT_HOOK_EVENTS.includes(event)) {
 } else if (event === 'preToolUse') {
   // Copilot denies a tool call when a preToolUse hook crashes, so a broken guard is reported as a denial with a reason.
   let reason;
-  try { reason = await guardReason(await readInput()); }
-  catch (error) { reason = `Axiom write guard failed: ${error.message}. Fix the Axiom install, or delete hooks/axiom.json from the Copilot home to remove the hooks.`; }
-  if (reason) await write({ permissionDecision: 'deny', permissionDecisionReason: reason });
+  try { reason = await guardReason(await readHookInput()); }
+  catch (error) { reason = writeGuardFailed(error, 'delete hooks/axiom.json from the Copilot home to remove the hooks'); }
+  if (reason) await writeHookJson({ permissionDecision: 'deny', permissionDecisionReason: reason });
 } else {
-  try { await context(await readInput()); }
+  try { await context(await readHookInput()); }
   catch (error) { console.error(`Axiom ${event}: ${error.message}`); process.exitCode = 1; }
 }

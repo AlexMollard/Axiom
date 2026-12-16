@@ -18,6 +18,7 @@ async function fixture(t) {
   await fs.mkdir(app, {recursive: true});
   await fs.symlink(path.join(source, 'node_modules'), path.join(app, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   await fs.cp(path.join(source, 'src'), path.join(app, 'src'), {recursive: true});
+  await fs.cp(path.join(source, 'shared'), path.join(app, 'shared'), {recursive: true});
   await fs.cp(path.join(source, 'scripts'), path.join(app, 'scripts'), {recursive: true});
   await fs.cp(path.join(source, 'integrations'), path.join(app, 'integrations'), {recursive: true});
   await fs.mkdir(path.join(vault, 'Owner'), {recursive: true});

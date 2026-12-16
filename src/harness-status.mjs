@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { COPILOT_CONTEXT_EVENTS, copilotInstallation } from './copilot-integration.mjs';
 import { HERMES_CONTEXT_EVENTS, hermesInstallation } from './hermes-integration.mjs';
+import {atomicWrite} from './atomic-file.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const events = { omp: ['input', 'before_agent_start', 'before_subagent_spawn'], claude: ['SessionStart', 'UserPromptSubmit', 'SubagentStart'], copilot: [...COPILOT_CONTEXT_EVENTS], hermes: [...HERMES_CONTEXT_EVENTS] };
@@ -17,13 +18,8 @@ export async function observeHarness(config, id, event) {
   if (!Object.hasOwn(events, id) || !events[id].includes(event)) return false;
   try {
     const dir = journalDirectory(config);
-    await fs.mkdir(dir, { recursive: true });
     const name = `${Date.now()}-${randomUUID()}`;
-    const temporary = path.join(dir, `${name}.tmp`);
-    try {
-      await fs.writeFile(temporary, JSON.stringify({ id, event, at: new Date().toISOString(), outcome: 'success' }), { flag: 'wx' });
-      await fs.rename(temporary, path.join(dir, `${name}.json`));
-    } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
+    await atomicWrite(path.join(dir, `${name}.json`), JSON.stringify({ id, event, at: new Date().toISOString(), outcome: 'success' }), {mkdir: true});
     const files = (await fs.readdir(dir)).filter(file => /^\d+-[\da-f-]+\.json$/.test(file)).sort().reverse();
     if (files.length > 100) {
       const records = await Promise.all(files.map(async file => {

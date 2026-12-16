@@ -1,8 +1,9 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import {atomicWrite} from './atomic-file.mjs';
+import {DENY_REASON, exists, isObject, readText, samePath, slash} from './hook-support.mjs';
 
 // Hermes Agent adapter shared by the hook, the installer, desktop sync and the harness status page.
 // Hermes serves sessions from its gateway, so only an in-process plugin can see a session's working directory.
@@ -12,16 +13,11 @@ import { spawnSync } from 'node:child_process';
 
 export const HERMES_CONTEXT_EVENTS = ['pre_llm_call', 'post_compaction'];
 export const HERMES_HOOK_EVENTS = [...HERMES_CONTEXT_EVENTS, 'pre_tool_call'];
-export const HERMES_DENY_REASON = 'Axiom owner notes and attachments are read-only. Propose corrections instead.';
+export const HERMES_DENY_REASON = DENY_REASON;
 export const HERMES_PLUGIN = 'axiom';
 export const HERMES_PLUGIN_MARKER = 'Managed by the Axiom installer';
 const HOOK_SCRIPT = /(?:^|[\\/])integrations[\\/]hermes-hook\.mjs"?$/i;
 
-const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
-const slash = (value, platform) => platform === 'win32' ? String(value).replaceAll('\\', '/') : String(value);
-const samePath = (a, b, platform) => platform === 'win32' ? slash(a, platform).toLowerCase() === slash(b, platform).toLowerCase() : a === b;
-const readText = async file => { try { return await fs.readFile(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; } };
-const exists = file => fs.access(file).then(() => true, () => false);
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 // Mirrors hermes_constants: HERMES_HOME, else %LOCALAPPDATA%\hermes on Windows, else ~/.hermes.
@@ -175,14 +171,6 @@ export function verifyHermesHook({ node, script, vault, configPath }) {
   if (outside) throw new Error(`Hermes hook self-test failed: a write outside the vault was not allowed (${outside}).`);
 }
 
-async function replaceFile(file, content) {
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    await fs.writeFile(temporary, content, { flag: 'wx' });
-    await fs.rename(temporary, file);
-  } finally { await fs.rm(temporary, { force: true }); }
-}
-
 // Validates Hermes and self-tests the hook before anything is written. Returns null when Hermes is not installed.
 // keepDisabled (desktop sync) leaves a plugin or MCP server the owner switched off disabled; the installer turns them on.
 // apply() skips whatever already matches.
@@ -234,14 +222,14 @@ export async function prepareHermesInstall({ home = os.homedir(), env = process.
     async apply() {
       if (changes.files) {
         await fs.mkdir(paths.pluginDir, { recursive: true });
-        for (const file of files) if (stale.includes(file.name)) await replaceFile(path.join(paths.pluginDir, file.name), file.content);
+        for (const file of files) if (stale.includes(file.name)) await atomicWrite(path.join(paths.pluginDir, file.name), file.content, {mkdir: true});
       }
       if (changes.mcp) run(['config', 'set', 'mcp_servers.axiom', JSON.stringify(mcp)]);
       // `hermes plugins enable` reloads the running gateway's plugins; an already enabled plugin needs a disable first.
       if (reload) run(['plugins', 'disable', HERMES_PLUGIN]);
       if (enable || reload) run(['plugins', 'enable', HERMES_PLUGIN]);
       for (const [event, list] of Object.entries(shellHooks)) run(['config', 'set', `hooks.${event}`, JSON.stringify(list)]);
-      if (changes.allowlist) await replaceFile(paths.allowlistFile, `${JSON.stringify(allowlist, null, 2)}\n`);
+      if (changes.allowlist) await atomicWrite(paths.allowlistFile, `${JSON.stringify(allowlist, null, 2)}\n`, {mkdir: true});
     }
   };
 }
