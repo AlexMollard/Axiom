@@ -1,14 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, RotateCcw, Settings, Sparkles, Square, Trash2, Wrench } from 'lucide-react';
 import { apiMutate } from './desktop-bridge.mjs';
+import { getJson } from './api.mjs';
 
 const noteUrl = path => '/?note=' + encodeURIComponent(path);
-
-async function responseData(response) {
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
-  return data;
-}
 
 const DEFAULT_FORM = {
   provider: 'auto',
@@ -45,7 +40,7 @@ export default function MemoryOptimizer({ groups, onCatalogChanged, onOpenSplit 
     setLoading(true);
     setError('');
     try {
-      const data = await responseData(await fetch('/api/optimizer/settings'));
+      const data = await getJson('/api/optimizer/settings');
       setSettings(data.settings);
       setConfigRevision(data.configRevision || '');
       setProviders(data.providers || []);
@@ -80,7 +75,7 @@ export default function MemoryOptimizer({ groups, onCatalogChanged, onOpenSplit 
     let cancelled = false;
     const poll = async () => {
       try {
-        const data = await responseData(await fetch('/api/optimizer/status'));
+        const data = await getJson('/api/optimizer/status');
         if (cancelled) return;
         setActiveJob(data.activeJob || null);
         if (Array.isArray(data.runs)) {

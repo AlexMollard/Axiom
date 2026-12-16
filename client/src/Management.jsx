@@ -1,13 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import WorkspaceIcon, { registerWorkspaceIconNodes } from './WorkspaceIcon.jsx';
 import { apiMutate } from './desktop-bridge.mjs';
+import { getJson as get } from './api.mjs';
 
-async function get(url) {
-  const response = await fetch(url);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
-  return data;
-}
 async function mutate(url, method, body) {
   return apiMutate(url, { method, body });
 }

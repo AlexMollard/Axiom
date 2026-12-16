@@ -11,6 +11,7 @@ import OpenInMenu from './OpenInMenu.jsx';
 import { ToastViewport, showToast } from './Toast.jsx';
 import { useConfirm } from './ConfirmDialog.jsx';
 import { resolveNote } from './markdown-preview.mjs';
+import { getJson as api } from './api.mjs';
 import {
   apiMutate,
   getDesktopInfo,
@@ -74,13 +75,6 @@ function routeUrl(route) {
   else if (route.kind !== 'overview') p.set('view', route.kind);
   if (route.kind === 'review' || route.kind === 'note') for (const key of ['reviewWorkspace', 'reviewKind']) if (route[key] && route[key] !== 'all') p.set(key, route[key]);
   return (p.size ? '/?' + p : '/') + (route.kind === 'note' ? route.hash || '' : '');
-}
-
-async function api(url) {
-  const response = await fetch(url);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
-  return data;
 }
 
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'always' });

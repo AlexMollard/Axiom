@@ -2,14 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { DiagnosticRefresh, useDiagnostic } from './DiagnosticRefresh.jsx';
 import { apiMutate } from './desktop-bridge.mjs';
+import { getJson as get } from './api.mjs';
 import './KnowledgeViews.css';
-
-async function get(url) {
-  const response = await fetch(url);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
-  return data;
-}
 function NoteLink({ note, onOpenNote }) {
   return <button type="button" className="knowledge-note" onClick={() => onOpenNote(note.path)}><strong>{note.title}</strong><span>{note.path}</span><span>{note.owner === 'owner' ? 'Owner' : `Agent${note.reviewStatus ? ` | ${note.reviewStatus === 'reviewed' ? 'Reviewed' : 'Unreviewed'}` : ''}`}{note.status && note.status !== 'owner' && note.status !== note.reviewStatus ? ` | ${note.status}` : ''}{note.source ? ` | Source: ${note.source}` : ''}</span></button>;
 }
@@ -51,9 +45,8 @@ function SemanticHealth() {
   const [status, setStatus] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(true), [reindexing, setReindexing] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/embeddings', { signal: controller.signal }).then(async response => {
-      const data = await response.json(); if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`); return data;
-    }).then(setStatus).catch(e => { if (e.name !== 'AbortError') setError(e.message); }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    get('/api/embeddings', { signal: controller.signal })
+      .then(setStatus).catch(e => { if (e.name !== 'AbortError') setError(e.message); }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
   }, []);
   async function refreshStatus() {

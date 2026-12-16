@@ -1,4 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import { getJson } from './api.mjs';
 
 export function useDiagnostic(url) {
   const [data, setData] = useState(null), [error, setError] = useState('');
@@ -8,9 +9,7 @@ export function useDiagnostic(url) {
     const current = ++sequence.current;
     if (active.current) { setLoading(true); setError(''); }
     try {
-      const response = await fetch(url);
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || `Request failed (${response.status})`);
+      const body = await getJson(url);
       if (active.current && current === sequence.current) { setData(body); setChecked(new Date()); setFailedAt(null); }
       return body;
     } catch (err) {

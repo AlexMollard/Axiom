@@ -6,17 +6,12 @@ import { apiMutate, readBucketState, revealInExplorer, saveFileNative, writeBuck
 import CleanupReview from './CleanupReview.jsx';
 import CleanupAnalysis from './CleanupAnalysis.jsx';
 import MemoryOptimizer from './MemoryOptimizer.jsx';
+import { getJson } from './api.mjs';
 import './Cleanup.css';
 
 const categories = [['all', 'All'], ['duplicate', 'Duplicates'], ['merge', 'Merge suggestions'], ['empty', 'Empty'], ['stale', 'Stale'], ['absolute-path', 'Portable paths']];
 const noteUrl = path => '/?note=' + encodeURIComponent(path);
 const scanCache = new Map();
-
-async function responseData(response) {
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
-  return data;
-}
 
 function semanticSummary(status) {
   if (!status) return '';
@@ -114,7 +109,7 @@ export default function Cleanup({ groups, vaultId, onCatalogChanged, onOpenSplit
     const current = () => request.current === controller && !controller.signal.aborted;
     let lexical;
     try {
-      lexical = await responseData(await fetch('/api/cleanup' + (scope ? '?workspace=' + encodeURIComponent(scope) : ''), { signal: controller.signal }));
+      lexical = await getJson('/api/cleanup' + (scope ? '?workspace=' + encodeURIComponent(scope) : ''), { signal: controller.signal });
       if (!current()) return;
       scanCache.set(`${vaultId || ''}:${scope}`, lexical);
       setResult(lexical);

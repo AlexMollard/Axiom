@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { ChevronDown, FileText, Radio, RefreshCw, Search, ShieldCheck } from 'lucide-react';
 import WorkspaceIcon from './WorkspaceIcon.jsx';
 import { subscribeVaultEvents } from './live-sync.mjs';
+import { getJson } from './api.mjs';
 import './UsageViews.css';
 
 const filters = [['all', 'All'], ['hot', 'Hot'], ['recent', 'Recent'], ['stale-candidate', 'Stale candidates'], ['insufficient-history', 'Insufficient history']];
@@ -36,9 +37,7 @@ function useUsage() {
       running = true;
       controller = new AbortController();
       try {
-        const response = await fetch('/api/note-usage', { signal: controller.signal });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+        const result = await getJson('/api/note-usage', { signal: controller.signal });
         if (active) { setData(result); setError(''); }
       } catch (e) { if (active && e.name !== 'AbortError') { setData(null); setError(e.message || 'Could not load note usage.'); } }
       finally { running = false; }
@@ -80,9 +79,7 @@ export function UsageSummary({ path }) {
     const controller = new AbortController();
     const load = async () => {
       try {
-        const response = await fetch('/api/note-usage?path=' + encodeURIComponent(path), { signal: controller.signal });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+        const result = await getJson('/api/note-usage?path=' + encodeURIComponent(path), { signal: controller.signal });
         if (active) setState({ data: result, error: '' });
       } catch (e) {
         if (active && e.name !== 'AbortError') setState({ data: null, error: e.message || 'Could not load note usage.' });
