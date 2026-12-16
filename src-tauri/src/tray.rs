@@ -63,8 +63,7 @@ pub fn show_main_window(app: &AppHandle) {
         if state.deferred_maximize.swap(false, Ordering::SeqCst) {
             let _ = window.maximize();
         }
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        crate::win_native::focus_existing(&window);
     }
 }
 

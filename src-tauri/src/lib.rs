@@ -129,8 +129,7 @@ fn ensure_quick_capture_window(app: &AppHandle, base_url: &str) {
         }
     }
     if let Ok(quick_win) = quick_builder.build() {
-        win_native::apply_win11_window_polish_with_border(&quick_win, 0x0037_4c7a);
-        win_native::attach_webview_crash_recovery(&quick_win, format!("{base_url}/?desktopMode=quick"));
+        win_native::finish_window(&quick_win, format!("{base_url}/?desktopMode=quick"), Some(0x0037_4c7a));
         let quick_handle = quick_win.clone();
         quick_win.on_window_event(move |event| match event {
             WindowEvent::CloseRequested { api, .. } => {
@@ -281,8 +280,7 @@ pub fn run() {
                 .visible(false)
                 .background_color(tauri::window::Color(0x16, 0x16, 0x16, 0xff))
                 .build()?;
-            win_native::apply_win11_window_polish(&main_win);
-            win_native::attach_webview_crash_recovery(&main_win, format!("{base_url}/"));
+            win_native::finish_window(&main_win, format!("{base_url}/"), None);
 
             if let Some(bounds) = saved_bounds {
                 let scale = main_win.scale_factor().unwrap_or(1.0);

@@ -269,6 +269,22 @@ pub fn set_taskbar_progress(app: &AppHandle, percent: Option<u64>) {
     }
 }
 
+/// Shows, restores and focuses an existing window instead of opening a duplicate.
+pub fn focus_existing(window: &WebviewWindow) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+/// Shared tail for every shell window: Win11 polish (optional border color) and
+/// the webview crash-recovery reload.
+pub fn finish_window(window: &WebviewWindow, fallback_url: String, border_color: Option<u32>) {
+    match border_color {
+        Some(color) => apply_win11_window_polish_with_border(window, color),
+        None => apply_win11_window_polish(window),
+    }
+    attach_webview_crash_recovery(window, fallback_url);
+}
 pub fn apply_win11_window_polish_with_border(window: &WebviewWindow, border_color: u32) {
     #[cfg(windows)]
     {

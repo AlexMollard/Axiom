@@ -429,9 +429,7 @@ pub async fn desktop_open_note_window(
     hasher.update(clean.as_bytes());
     let label = format!("note-{}", &hex::encode(hasher.finalize())[..12]);
     if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
+        crate::win_native::focus_existing(&existing);
         return Ok(());
     }
     let sep = if clean.contains('?') { '&' } else { '?' };
@@ -454,8 +452,7 @@ pub async fn desktop_open_note_window(
     let detached_win = builder
         .build()
         .map_err(|e| format!("Could not open detached window: {e}"))?;
-    crate::win_native::apply_win11_window_polish(&detached_win);
-    crate::win_native::attach_webview_crash_recovery(&detached_win, target);
+    crate::win_native::finish_window(&detached_win, target, None);
     let app_for_detached = app.clone();
     let label_for_detached = label.clone();
     detached_win.on_window_event(move |event| match event {
@@ -502,9 +499,7 @@ pub async fn desktop_open_graph_window(
         if existing.url().map(|current| current != url).unwrap_or(true) {
             let _ = existing.navigate(url);
         }
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
+        crate::win_native::focus_existing(&existing);
         return Ok(());
     }
     let mut builder = WebviewWindowBuilder::new(&app, "graph", WebviewUrl::External(url.clone()))
@@ -520,8 +515,7 @@ pub async fn desktop_open_graph_window(
     let graph_win = builder
         .build()
         .map_err(|e| format!("Could not open graph window: {e}"))?;
-    crate::win_native::apply_win11_window_polish(&graph_win);
-    crate::win_native::attach_webview_crash_recovery(&graph_win, url.to_string());
+    crate::win_native::finish_window(&graph_win, url.to_string(), None);
     Ok(())
 }
 
